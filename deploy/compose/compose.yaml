@@ -1,0 +1,237 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# OpenSwar single-node stack. Usage:
+#   docker compose -f deploy/compose/compose.yaml up -d                       # infrastructure only (development)
+#   docker compose -f deploy/compose/compose.yaml --profile app up -d --build # everything, built from source
+#   docker compose -f deploy/compose/compose.yaml --profile app pull && \
+#     docker compose -f deploy/compose/compose.yaml --profile app up -d --no-build  # released images (deploy/install.sh does this)
+# Production deployments use the Helm chart (deploy/helm, track E9).
+name: swar
+
+x-restart: &restart
+  restart: unless-stopped
+
+services:
+  postgres:
+    <<: *restart
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: swar
+      POSTGRES_PASSWORD: ${SWAR_PG_PASSWORD:-swar-dev-only}
+      POSTGRES_DB: swar
+    # Non-default host port so it never collides with a locally installed Postgres.
+    ports: ["127.0.0.1:${SWAR_PG_PORT:-54329}:5432"]
+    volumes: [postgres:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U swar -d swar"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  valkey:
+    <<: *restart
+    image: valkey/valkey:8.1
+    ports: ["127.0.0.1:${SWAR_VALKEY_PORT:-6379}:6379"]
+    volumes: [valkey:/data]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      retries: 20
+
+  # S3-compatible object storage (Apache-2.0). Any S3 provider works in production.
+  s3:
+    <<: *restart
+    image: chrislusf/seaweedfs:3.97
+    # One S3 identity with the API's keys; requests without them are refused, so other
+    # local users and containers cannot read stored audio.
+    environment:
+      S3_ACCESS_KEY: ${SWAR_S3_ACCESS_KEY_ID:-swar-dev}
+      S3_SECRET_KEY: ${SWAR_S3_SECRET_ACCESS_KEY:-swar-dev-only}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        umask 077 &&
+        printf '{"identities":[{"name":"swar","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Admin","Read","Write","List","Tagging"]}]}'
+        "$$S3_ACCESS_KEY" "$$S3_SECRET_KEY" > /tmp/s3.json &&
+        exec weed server -dir=/data -s3 -s3.port=8333 -s3.config=/tmp/s3.json
+        -master.volumeSizeLimitMB=1024
+    ports: ["127.0.0.1:${SWAR_S3_PORT:-8333}:8333"]
+    volumes: [s3:/data]
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 8333"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  # Durable workflows for long jobs (dubbing, studio render, voice fine-tuning, KB ingest).
+  # Dev server with embedded SQLite and UI on :8233; production uses a Postgres-backed cluster.
+  temporal:
+    <<: *restart
+    image: temporalio/temporal:1.5.1
+    command: server start-dev --ip 0.0.0.0 --db-filename /home/temporal/temporal.db
+    ports:
+      [
+        "127.0.0.1:${SWAR_TEMPORAL_PORT:-7233}:7233",
+        "127.0.0.1:${SWAR_TEMPORAL_UI_PORT:-8233}:8233",
+      ]
+    # The image runs as a non-root user; mount inside its home so the volume is writable.
+    volumes: [temporal:/home/temporal]
+
+  # Usage, request and conversation analytics.
+  clickhouse:
+    <<: *restart
+    image: clickhouse/clickhouse-server:25.8
+    environment:
+      CLICKHOUSE_USER: swar
+      CLICKHOUSE_PASSWORD: ${SWAR_CH_PASSWORD:-swar-dev-only}
+      CLICKHOUSE_DB: swar
+    ports: ["127.0.0.1:${SWAR_CLICKHOUSE_PORT:-8123}:8123"]
+    volumes: [clickhouse:/var/lib/clickhouse]
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+
+  otel-collector:
+    <<: *restart
+    image: otel/opentelemetry-collector-contrib:0.135.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes: ["./otel/config.yaml:/etc/otelcol/config.yaml:ro"]
+    ports:
+      ["127.0.0.1:${SWAR_OTLP_GRPC_PORT:-4317}:4317", "127.0.0.1:${SWAR_OTLP_HTTP_PORT:-4318}:4318"]
+
+  grafana:
+    <<: *restart
+    image: grafana/grafana:12.2.0
+    environment:
+      # Sign in as admin with SWAR_GRAFANA_PASSWORD (the install script generates one).
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_SECURITY_ADMIN_PASSWORD: ${SWAR_GRAFANA_PASSWORD:-admin}
+    ports: ["127.0.0.1:${SWAR_GRAFANA_PORT:-3001}:3000"]
+    volumes: [grafana:/var/lib/grafana]
+
+  # --- OpenSwar services (enable with: --profile app) ---
+  worker:
+    <<: *restart
+    profiles: [app]
+    image: ${SWAR_IMAGE_PREFIX:-ghcr.io/openswar/openswar}-worker:${SWAR_VERSION:-latest}
+    build:
+      context: ../..
+      dockerfile: python/workers/Dockerfile
+    environment:
+      SWAR_ENGINES: ${SWAR_ENGINES:-kokoro-82m,faster-whisper-large-v3-turbo,faster-whisper-medium,sherpa-diarization,sherpa-audio-events,sherpa-denoise}
+      SWAR_FASTER_WHISPER_MODEL: ${SWAR_FASTER_WHISPER_MODEL:-}
+      # Watermark generated speech (AudioSeal) when its models are in /models/audioseal; install
+      # them with ./install-watermark.sh. "on" refuses to start without them, "off" disables it.
+      SWAR_WATERMARK: ${SWAR_WATERMARK:-auto}
+      SWAR_WATERMARK_MESSAGE: ${SWAR_WATERMARK_MESSAGE:-}
+      SWAR_NER: ${SWAR_NER:-auto}
+      # Longest audio the worker decodes; isolation, masking and watermarks take at most 1 hour.
+      SWAR_MAX_AUDIO_SECONDS: ${SWAR_MAX_AUDIO_SECONDS:-14400}
+      SWAR_WORKER_AUDIO_MEMORY_MB: ${SWAR_WORKER_AUDIO_MEMORY_MB:-2048}
+    volumes: [models:/models]
+
+  api:
+    <<: *restart
+    profiles: [app]
+    image: ${SWAR_IMAGE_PREFIX:-ghcr.io/openswar/openswar}-api:${SWAR_VERSION:-latest}
+    build:
+      context: ../..
+      dockerfile: services/api/Dockerfile
+    environment:
+      SWAR_API_PORT: "8080"
+      SWAR_LOG_LEVEL: info
+      SWAR_WORKER_ADDRESS: worker:50051
+      SWAR_API_KEYS: ${SWAR_API_KEYS:-}
+      SWAR_INFERENCE_CAPACITY: ${SWAR_INFERENCE_CAPACITY:-16}
+      SWAR_DATABASE_URL: postgres://swar:${SWAR_PG_PASSWORD:-swar-dev-only}@postgres:5432/swar
+      SWAR_DB_MIGRATE: "true"
+      # Required by the API: generate once with `openssl rand -hex 32` and keep it in deploy/compose/.env.
+      SWAR_AUTH_SECRET: ${SWAR_AUTH_SECRET:-}
+      SWAR_PUBLIC_URL: ${SWAR_PUBLIC_URL:-http://localhost:8080}
+      # Browsers reach the API through the web app's same-origin proxy.
+      SWAR_TRUSTED_ORIGINS: ${SWAR_WEB_PUBLIC_URL:-http://localhost:3000}
+      # Passkeys belong to this domain: the web app's host or a parent of it (default: SWAR_PUBLIC_URL's host).
+      SWAR_PASSKEY_RP_ID: ${SWAR_PASSKEY_RP_ID:-}
+      # invite (default): the first account, then invited emails and SSO members; open: anyone.
+      SWAR_SIGNUP: ${SWAR_SIGNUP:-invite}
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      OTEL_SERVICE_NAME: swar-api
+      # Generated audio (history). The dev SeaweedFS has no identities configured, so these
+      # placeholder credentials only satisfy the S3 client; set real ones for production.
+      SWAR_S3_ENDPOINT: ${SWAR_S3_ENDPOINT:-http://s3:8333}
+      SWAR_S3_BUCKET: ${SWAR_S3_BUCKET:-swar}
+      AWS_ACCESS_KEY_ID: ${SWAR_S3_ACCESS_KEY_ID:-swar-dev}
+      AWS_SECRET_ACCESS_KEY: ${SWAR_S3_SECRET_ACCESS_KEY:-swar-dev-only}
+      # Usage metering (dashboards and request logs).
+      SWAR_CLICKHOUSE_URL: http://clickhouse:8123
+      SWAR_CLICKHOUSE_USER: swar
+      SWAR_CLICKHOUSE_PASSWORD: ${SWAR_CH_PASSWORD:-swar-dev-only}
+      SWAR_CLICKHOUSE_DATABASE: swar
+      # Rate limits, concurrency caps and quotas, shared by every API replica (0 = unlimited).
+      SWAR_VALKEY_URL: redis://valkey:6379
+      SWAR_RATE_LIMIT_RPM: ${SWAR_RATE_LIMIT_RPM:-600}
+      SWAR_CONCURRENCY_LIMIT: ${SWAR_CONCURRENCY_LIMIT:-8}
+      SWAR_QUOTA_TTS_CHARACTERS: ${SWAR_QUOTA_TTS_CHARACTERS:-0}
+      SWAR_QUOTA_STT_SECONDS: ${SWAR_QUOTA_STT_SECONDS:-0}
+      # Requests arrive through the web app, which appends each connection's address to
+      # X-Forwarded-For; trust that one hop so the audit log records it. Behind your own
+      # reverse proxy you must set 2, or every visitor shares the proxy's sign-in rate limit. Trusting private ranges would also trust Docker's gateway,
+      # and with it any X-Forwarded-For a client makes up.
+      SWAR_TRUST_PROXY: ${SWAR_TRUST_PROXY:-1}
+      SWAR_AUDIT_RETENTION_DAYS: ${SWAR_AUDIT_RETENTION_DAYS:-365}
+      SWAR_WEBHOOK_ALLOW_PRIVATE: ${SWAR_WEBHOOK_ALLOW_PRIVATE:-false}
+    ports: ["127.0.0.1:${SWAR_API_HOST_PORT:-8080}:8080"]
+    depends_on:
+      clickhouse: { condition: service_started }
+      s3: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+      valkey: { condition: service_healthy }
+      worker: { condition: service_healthy }
+    volumes:
+      - uploads:/uploads
+
+  # Realtime WebSockets (speech-to-text streams). Browsers and SDKs connect here directly;
+  # a reverse proxy in front of both should route /v1/audio/transcriptions/stream to it.
+
+  realtime:
+    <<: *restart
+    profiles: [app]
+    image: ${SWAR_IMAGE_PREFIX:-ghcr.io/openswar/openswar}-realtime:${SWAR_VERSION:-latest}
+    build:
+      context: ../..
+      dockerfile: services/realtime/Dockerfile
+    environment:
+      SWAR_REALTIME_PORT: "8090"
+      SWAR_API_URL: http://api:8080
+      SWAR_WORKER_ADDRESS: http://worker:50051
+      SWAR_LOG: ${SWAR_REALTIME_LOG:-info}
+      # Usage metering; the API creates the table.
+      SWAR_CLICKHOUSE_URL: http://clickhouse:8123
+      SWAR_CLICKHOUSE_USER: swar
+      SWAR_CLICKHOUSE_PASSWORD: ${SWAR_CH_PASSWORD:-swar-dev-only}
+      SWAR_CLICKHOUSE_DATABASE: swar
+    ports: ["127.0.0.1:${SWAR_REALTIME_HOST_PORT:-8090}:8090"]
+    depends_on:
+      api: { condition: service_healthy }
+      worker: { condition: service_healthy }
+
+  web:
+    <<: *restart
+    profiles: [app]
+    image: ${SWAR_IMAGE_PREFIX:-ghcr.io/openswar/openswar}-web:${SWAR_VERSION:-latest}
+    build:
+      context: ../..
+      dockerfile: apps/web/Dockerfile
+    environment:
+      SWAR_API_URL: http://api:8080
+    ports: ["127.0.0.1:${SWAR_WEB_HOST_PORT:-3000}:3000"]
+    depends_on:
+      api: { condition: service_healthy }
+
+volumes:
+  uploads:
+  models:
+  postgres:
+  valkey:
+  s3:
+  temporal:
+  clickhouse:
+  grafana:

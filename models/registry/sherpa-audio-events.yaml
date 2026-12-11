@@ -1,0 +1,42 @@
+schema_version: 1
+id: sherpa-audio-events
+name: Audio event detection (CED-mini, sherpa-onnx)
+version: "1.0"
+homepage: https://github.com/k2-fsa/sherpa-onnx
+capabilities: [audio_events]
+languages: ["*"]
+runtime: onnx
+licensing:
+  code: { spdx: Apache-2.0, url: https://github.com/k2-fsa/sherpa-onnx, commercial_use: true }
+  weights:
+    spdx: Apache-2.0
+    url: https://huggingface.co/mispeech/ced-mini
+    commercial_use: true
+  verified: true
+  verified_on: 2026-12-05
+  evidence:
+    - { applies_to: code, source: github, repo: k2-fsa/sherpa-onnx }
+    - { applies_to: weights, source: huggingface, repo: mispeech/ced-mini, spdx: Apache-2.0 }
+  notes: >-
+    CED-mini audio tagger (weights Apache-2.0 on Hugging Face mispeech/ced-mini; the CED
+    training code on GitHub is GPL-3.0 but is not used or shipped). int8 ONNX export from
+    the sherpa-onnx audio-tagging-models release (checksum matches its checksum.txt). The
+    label names come from the AudioSet ontology (Google, CC BY-SA 4.0).
+hardware: { cpu_ok: true, apple_silicon_ok: true, min_ram_gb: 1 }
+settings_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    threshold:
+      type: number
+      minimum: 0.1
+      maximum: 0.9
+      default: 0.4
+      title: Sensitivity
+      description: Lower reports fainter or less certain sounds.
+artifacts:
+  - name: sherpa-onnx-ced-mini-audio-tagging-2024-04-19.tar.bz2
+    url: https://github.com/k2-fsa/sherpa-onnx/releases/download/audio-tagging-models/sherpa-onnx-ced-mini-audio-tagging-2024-04-19.tar.bz2
+    sha256: bec8bfa0af2c20ec3a9e7c6dd6c92d0fb6e96d6b25370ebe7a48e7283a60a02c
+    size_mb: 46
+adapter: swar_engines.sherpa_audio_events:SherpaAudioEventsEngine

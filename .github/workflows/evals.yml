@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Nightly quality and speed evals for the default engines. The Markdown report is
+# published to the job summary and the JSON is kept as an artifact for trend tracking.
+name: evals
+on:
+  schedule:
+    - cron: "41 2 * * *"
+  workflow_dispatch:
+    inputs:
+      whisper_model:
+        description: faster-whisper model used as the judge
+        default: base.en
+permissions:
+  contents: read
+
+jobs:
+  roundtrip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+      - run: sudo apt-get update && sudo apt-get install -y espeak-ng
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/swar/models
+            ~/.cache/huggingface
+          key: eval-models-${{ hashFiles('models/registry/*.yaml') }}
+      - run: uv sync --locked
+      - name: Kokoro -> Whisper round trip
+        env:
+          SWAR_FASTER_WHISPER_MODEL: ${{ inputs.whisper_model || 'base.en' }}
+        run: uv run swar-eval roundtrip --out eval-reports --max-wer 0.15 --min-similarity 0.5
+      - if: always()
+        run: cat eval-reports/*.md >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-reports-${{ github.run_id }}
+          path: eval-reports/

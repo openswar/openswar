@@ -1,0 +1,20 @@
+[project]
+name = "swar-sdk"
+version = "0.1.0-rc.1"
+description = "Python SDK for the OpenSwar API: speech, transcription, realtime WebSockets, voices, history and usage"
+license = "Apache-2.0"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["httpx>=0.28", "websockets>=15"]
+
+[project.urls]
+Homepage = "https://github.com/openswar/openswar"
+Source = "https://github.com/openswar/openswar/tree/main/python/sdk"
+Issues = "https://github.com/openswar/openswar/issues"
+
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/swar"]

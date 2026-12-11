@@ -1,0 +1,12 @@
+[package]
+name = "swar-vad"
+description = "Voice activity detection: Silero VAD (ONNX) with speech start/stop events"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "download-binaries", "copy-dylibs", "tls-rustls"] }
+thiserror.workspace = true

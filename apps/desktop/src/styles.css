@@ -1,0 +1,12 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+@import "tailwindcss";
+@import "@fontsource-variable/inter";
+@import "@swar/ui/styles.css";
+
+@source "./";
+
+html,
+body,
+#root {
+  height: 100%;
+}

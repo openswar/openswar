@@ -1,0 +1,12 @@
+# Short, phonetically varied English sentences for the round-trip smoke eval.
+# Mix of numbers, names, questions and common dictation phrasing.
+The quick brown fox jumps over the lazy dog.
+Please schedule the meeting for Thursday at three thirty.
+How much does the new laptop cost in total?
+She sells seashells by the seashore every summer.
+Send the quarterly report to the finance team before Friday.
+The weather in Mumbai is warm and humid today.
+I would like two coffees and a slice of chocolate cake.
+Our flight departs from gate twelve in forty minutes.
+Remember to back up your files before installing the update.
+Thank you for calling, how can I help you today?

@@ -1,0 +1,1 @@
+ALTER TABLE "workspace_group_member" ADD COLUMN "added_at" timestamp DEFAULT now() NOT NULL;

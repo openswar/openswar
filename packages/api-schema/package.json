@@ -1,0 +1,31 @@
+{
+  "name": "@swar/api-schema",
+  "version": "0.1.0-rc.1",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/openswar/openswar.git",
+    "directory": "packages/api-schema"
+  },
+  "homepage": "https://github.com/openswar/openswar#readme",
+  "bugs": "https://github.com/openswar/openswar/issues",
+  "description": "OpenSwar public API contracts: OpenAPI 3.1 (generated from services/api) and AsyncAPI 3.0 for realtime WebSockets.",
+  "files": [
+    "openapi.json",
+    "asyncapi.yaml"
+  ],
+  "exports": {
+    "./openapi.json": "./openapi.json",
+    "./asyncapi.yaml": "./asyncapi.yaml"
+  },
+  "devDependencies": {
+    "@asyncapi/parser": "3.6.6",
+    "@types/node": "26.6.11",
+    "typescript": "6.0.3",
+    "vitest": "5.1.2"
+  },
+  "type": "module",
+  "scripts": {
+    "test": "vitest run"
+  }
+}

@@ -1,0 +1,12 @@
+# Engines shipped and selected by default. Every id here must pass the license
+# policy (commercial weights + maintainer-verified license), enforced in CI.
+defaults:
+  - kokoro-82m
+  - faster-whisper-large-v3-turbo
+  - faster-whisper-medium
+  - sherpa-diarization
+  - sherpa-audio-events
+  - sherpa-denoise
+# Engines under evaluation; promote to `defaults` after a maintainer verifies the
+# license files and records evidence in the manifest.
+candidates: []

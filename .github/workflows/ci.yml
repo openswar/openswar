@@ -1,0 +1,147 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # On pull requests, skip language toolchains whose files did not change.
+  # Pushes to main always run everything.
+  changes:
+    runs-on: ubuntu-latest
+    permissions: { contents: read, pull-requests: read }
+    outputs:
+      python: ${{ github.event_name == 'push' || steps.filter.outputs.python == 'true' }}
+      rust: ${{ github.event_name == 'push' || steps.filter.outputs.rust == 'true' }}
+      images: ${{ github.event_name == 'push' || steps.filter.outputs.images == 'true' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            python: [python/**, models/**, proto/**, tools/**, pyproject.toml, uv.lock]
+            rust: [crates/**, services/realtime/**, proto/**, apps/desktop/**, packages/ui/**, packages/i18n/**, Cargo.toml, Cargo.lock]
+            images: [services/**, python/**, apps/web/**, packages/**, proto/**, deploy/**, pnpm-lock.yaml, uv.lock]
+
+  typescript:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: swar
+          POSTGRES_PASSWORD: swar-ci
+          POSTGRES_DB: swar
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U swar" --health-interval 5s --health-timeout 3s --health-retries 10
+      clickhouse:
+        image: clickhouse/clickhouse-server:25.8
+        env:
+          CLICKHOUSE_USER: swar
+          CLICKHOUSE_PASSWORD: swar-ci
+          CLICKHOUSE_DB: swar
+        ports: ["8123:8123"]
+        options: >-
+          --health-cmd "wget -qO- http://127.0.0.1:8123/ping" --health-interval 5s --health-timeout 3s --health-retries 20
+      valkey:
+        image: valkey/valkey:8.1
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "valkey-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      SWAR_TEST_DATABASE_URL: postgres://swar:swar-ci@127.0.0.1:5432/swar
+      SWAR_TEST_CLICKHOUSE_URL: http://127.0.0.1:8123
+      SWAR_TEST_CLICKHOUSE_USER: swar
+      SWAR_TEST_CLICKHOUSE_PASSWORD: swar-ci
+      SWAR_TEST_VALKEY_URL: redis://127.0.0.1:6379
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0 } # turbo --affected diffs against the PR base
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with: { node-version-file: .nvmrc, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - name: Typecheck and test (only affected packages on PRs)
+        run: pnpm turbo run typecheck test ${{ github.event_name == 'pull_request' && '--affected' || '' }}
+      - run: pnpm --filter @swar/web build
+      - run: pnpm --filter @swar/docs build
+      - name: OpenAPI contract is up to date
+        run: pnpm --filter @swar/api openapi && git diff --exit-code packages/api-schema/openapi.json
+
+  python:
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked
+      - run: uv run ruff check python tools
+      - run: uv run ruff format --check python tools
+      - run: uv run mypy python/engine-sdk/src python/engines/src python/workers/src python/evals/src python/sdk/src tools
+      - name: gRPC stubs are up to date
+        run: tools/gen_proto.sh && git diff --exit-code python/workers/src/swar_worker/_proto
+      - run: uv run pytest -q python tools/tests
+      - name: Model license gate (ADR-0001)
+        run: uv run python tools/license_gate.py
+
+  rust:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: "rustfmt, clippy" }
+      - uses: Swatinem/rust-cache@v2
+      - name: System libraries for Tauri (WebKitGTK, tray)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with: { node-version-file: .nvmrc, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      # tauri::generate_context! embeds the built frontend at compile time.
+      - run: pnpm --filter @swar/desktop build
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
+  compose:
+    needs: changes
+    if: needs.changes.outputs.images == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker compose -f deploy/compose/compose.yaml --profile app config -q
+      - name: Build service images
+        run: docker compose -f deploy/compose/compose.yaml --profile app build api worker web realtime
+
+  python-models:
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
+    # Real speak-then-transcribe round trip with small models (~220 MB download).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+      - run: sudo apt-get update && sudo apt-get install -y espeak-ng
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/swar/models
+          key: swar-models-${{ hashFiles('models/registry/*.yaml') }}
+      - run: uv sync --locked
+      - run: uv run pytest -q python/workers/tests/test_roundtrip.py
+        env:
+          SWAR_RUN_MODEL_TESTS: "1"
+          SWAR_FASTER_WHISPER_MODEL: tiny.en

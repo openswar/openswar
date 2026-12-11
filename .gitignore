@@ -1,0 +1,40 @@
+node_modules/
+.turbo/
+dist/
+build/
+.next/
+target/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+coverage/
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+# model weights are downloaded, never committed
+models/cache/
+*.onnx
+# small MIT-licensed VAD model, embedded into the binary with include_bytes!
+!crates/vad/models/silero_vad.onnx
+*.gguf
+*.safetensors
+*.bin
+.gstack/
+
+# Next.js
+next-env.d.ts
+*.tsbuildinfo
+
+# Tauri generated schemas
+apps/desktop/src-tauri/gen/
+
+# Eval output
+eval-reports/
+
+# Astro
+.astro/

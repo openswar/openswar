@@ -1,0 +1,173 @@
+/* SPDX-License-Identifier: Apache-2.0
+ * OpenSwar design tokens + Tailwind v4 theme.
+ * Apps do:  @import "tailwindcss";  @import "@swar/ui/styles.css";
+ *
+ * Colors are OKLCH. Primary actions use "ink" (max contrast); the marigold accent is
+ * reserved for brand marks, focus rings, selection and active/recording states.
+ * Theme: <html data-theme="light|dark">; without the attribute the OS preference applies.
+ */
+
+@source "./";
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+:root {
+  color-scheme: light;
+  --swar-bg: oklch(0.99 0.003 85);
+  --swar-surface: oklch(1 0 0);
+  --swar-surface-2: oklch(0.97 0.004 85);
+  --swar-surface-3: oklch(0.94 0.005 85);
+  --swar-fg: oklch(0.21 0.01 60);
+  --swar-fg-muted: oklch(0.47 0.012 60);
+  --swar-fg-subtle: oklch(0.6 0.01 60);
+  --swar-border: oklch(0.91 0.006 85);
+  --swar-border-strong: oklch(0.84 0.008 85);
+  --swar-ink: oklch(0.21 0.01 60);
+  --swar-ink-fg: oklch(0.99 0.003 85);
+  --swar-accent: oklch(0.74 0.16 65);
+  --swar-accent-fg: oklch(0.25 0.06 55);
+  --swar-accent-soft: oklch(0.96 0.04 80);
+  --swar-danger: oklch(0.58 0.2 27);
+  --swar-danger-soft: oklch(0.96 0.03 25);
+  --swar-success: oklch(0.6 0.13 155);
+  --swar-success-soft: oklch(0.96 0.03 155);
+  --swar-ring: oklch(0.74 0.16 65 / 0.55);
+  --swar-overlay: oklch(0.15 0.01 60 / 0.45);
+  --swar-shadow: 0 1px 2px oklch(0.2 0.01 60 / 0.06), 0 4px 16px oklch(0.2 0.01 60 / 0.06);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --swar-bg: oklch(0.16 0.006 60);
+    --swar-surface: oklch(0.19 0.006 60);
+    --swar-surface-2: oklch(0.22 0.007 60);
+    --swar-surface-3: oklch(0.26 0.008 60);
+    --swar-fg: oklch(0.95 0.005 85);
+    --swar-fg-muted: oklch(0.72 0.008 85);
+    --swar-fg-subtle: oklch(0.58 0.008 85);
+    --swar-border: oklch(0.28 0.008 60);
+    --swar-border-strong: oklch(0.36 0.01 60);
+    --swar-ink: oklch(0.95 0.005 85);
+    --swar-ink-fg: oklch(0.17 0.006 60);
+    --swar-accent: oklch(0.78 0.15 70);
+    --swar-accent-fg: oklch(0.22 0.05 55);
+    --swar-accent-soft: oklch(0.3 0.05 65);
+    --swar-danger: oklch(0.7 0.17 25);
+    --swar-danger-soft: oklch(0.3 0.06 25);
+    --swar-success: oklch(0.72 0.13 155);
+    --swar-success-soft: oklch(0.3 0.05 155);
+    --swar-ring: oklch(0.78 0.15 70 / 0.6);
+    --swar-overlay: oklch(0 0 0 / 0.6);
+    --swar-shadow: 0 1px 2px oklch(0 0 0 / 0.3), 0 8px 24px oklch(0 0 0 / 0.35);
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --swar-bg: oklch(0.16 0.006 60);
+  --swar-surface: oklch(0.19 0.006 60);
+  --swar-surface-2: oklch(0.22 0.007 60);
+  --swar-surface-3: oklch(0.26 0.008 60);
+  --swar-fg: oklch(0.95 0.005 85);
+  --swar-fg-muted: oklch(0.72 0.008 85);
+  --swar-fg-subtle: oklch(0.58 0.008 85);
+  --swar-border: oklch(0.28 0.008 60);
+  --swar-border-strong: oklch(0.36 0.01 60);
+  --swar-ink: oklch(0.95 0.005 85);
+  --swar-ink-fg: oklch(0.17 0.006 60);
+  --swar-accent: oklch(0.78 0.15 70);
+  --swar-accent-fg: oklch(0.22 0.05 55);
+  --swar-accent-soft: oklch(0.3 0.05 65);
+  --swar-danger: oklch(0.7 0.17 25);
+  --swar-danger-soft: oklch(0.3 0.06 25);
+  --swar-success: oklch(0.72 0.13 155);
+  --swar-success-soft: oklch(0.3 0.05 155);
+  --swar-ring: oklch(0.78 0.15 70 / 0.6);
+  --swar-overlay: oklch(0 0 0 / 0.6);
+  --swar-shadow: 0 1px 2px oklch(0 0 0 / 0.3), 0 8px 24px oklch(0 0 0 / 0.35);
+}
+
+@theme inline {
+  --color-bg: var(--swar-bg);
+  --color-surface: var(--swar-surface);
+  --color-surface-2: var(--swar-surface-2);
+  --color-surface-3: var(--swar-surface-3);
+  --color-fg: var(--swar-fg);
+  --color-fg-muted: var(--swar-fg-muted);
+  --color-fg-subtle: var(--swar-fg-subtle);
+  --color-border: var(--swar-border);
+  --color-border-strong: var(--swar-border-strong);
+  --color-ink: var(--swar-ink);
+  --color-ink-fg: var(--swar-ink-fg);
+  --color-accent: var(--swar-accent);
+  --color-accent-fg: var(--swar-accent-fg);
+  --color-accent-soft: var(--swar-accent-soft);
+  --color-danger: var(--swar-danger);
+  --color-danger-soft: var(--swar-danger-soft);
+  --color-success: var(--swar-success);
+  --color-success-soft: var(--swar-success-soft);
+  --color-ring: var(--swar-ring);
+  --color-overlay: var(--swar-overlay);
+  --shadow-panel: var(--swar-shadow);
+}
+
+@theme {
+  --font-sans:
+    "Inter Variable", "Noto Sans Devanagari", ui-sans-serif, system-ui, -apple-system, "Segoe UI",
+    sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+  --radius-sm: 0.375rem;
+  --radius-md: 0.5rem;
+  --radius-lg: 0.75rem;
+  --radius-xl: 1rem;
+  --animate-fade-in: swar-fade-in 120ms ease-out;
+  --animate-pop-in: swar-pop-in 140ms cubic-bezier(0.2, 0.9, 0.3, 1.2);
+}
+
+@keyframes swar-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes swar-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.98);
+  }
+}
+
+@layer base {
+  * {
+    border-color: var(--color-border);
+  }
+  html {
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    background: var(--color-bg);
+    color: var(--color-fg);
+    font-family: var(--font-sans);
+    font-feature-settings: "cv11", "ss01";
+  }
+  ::selection {
+    background: var(--color-accent-soft);
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-ring);
+    outline-offset: 2px;
+  }
+}
+
+/* Unlayered, so it overrides the layered Tailwind animation utilities without !important. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms;
+    animation-iteration-count: 1;
+    transition-duration: 1ms;
+  }
+}

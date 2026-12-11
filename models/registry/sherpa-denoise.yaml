@@ -1,0 +1,44 @@
+schema_version: 1
+id: sherpa-denoise
+name: Voice isolator (DPDFNet, sherpa-onnx)
+version: "1.0"
+homepage: https://github.com/ceva-ip/DPDFNet
+capabilities: [denoise]
+languages: ["*"]
+runtime: onnx
+licensing:
+  code: { spdx: Apache-2.0, url: https://github.com/k2-fsa/sherpa-onnx, commercial_use: true }
+  weights:
+    spdx: Apache-2.0
+    url: https://huggingface.co/Ceva-IP/DPDFNet
+    commercial_use: true
+  verified: true
+  verified_on: 2026-12-05
+  evidence:
+    - { applies_to: code, source: github, repo: k2-fsa/sherpa-onnx }
+    - { applies_to: code, source: github, repo: ceva-ip/DPDFNet }
+    - { applies_to: weights, source: huggingface, repo: Ceva-IP/DPDFNet, spdx: Apache-2.0 }
+  notes: >-
+    DPDFNet2 48 kHz HR speech enhancement (model code and weights Apache-2.0, Ceva). ONNX
+    export from the sherpa-onnx speech-enhancement-models release; the checksum matches the
+    digest GitHub records for that asset.
+hardware: { cpu_ok: true, apple_silicon_ok: true, min_ram_gb: 1 }
+settings_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    attenuation_limit_db:
+      type: number
+      minimum: 0
+      maximum: 60
+      default: 0
+      title: Noise reduction limit (dB)
+      description: >-
+        0 removes as much background as possible. A limit such as 12 dB keeps some room tone
+        so the voice sounds less isolated.
+artifacts:
+  - name: dpdfnet2_48khz_hr.onnx
+    url: https://github.com/k2-fsa/sherpa-onnx/releases/download/speech-enhancement-models/dpdfnet2_48khz_hr.onnx
+    sha256: 0b399f8a58dc4d70d8cd97541f5c39869406145193b957d00a03b66070944928
+    size_mb: 11
+adapter: swar_engines.sherpa_denoise:SherpaDenoiseEngine

@@ -1,0 +1,11 @@
+packages:
+  - "apps/*"
+  - "services/*"
+  - "packages/*"
+# Dependencies allowed to run install scripts (pnpm blocks all others).
+allowBuilds:
+  esbuild: true
+  protobufjs: false # postinstall only prints a CLI version notice
+  "@parcel/watcher": false # prebuilt binaries ship as optional deps
+  "@swc/core": false # prebuilt binaries ship as optional deps
+  "@scarf/scarf": false # install-time telemetry beacon

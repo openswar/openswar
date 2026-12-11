@@ -1,0 +1,31 @@
+schema_version: 1
+id: faster-whisper-large-v3-turbo
+name: Whisper large-v3-turbo (faster-whisper)
+version: "1.0"
+homepage: https://github.com/SYSTRAN/faster-whisper
+capabilities: [stt]
+features: [word_timestamps, language_detect, hotwords]
+languages: ["*"]
+runtime: ctranslate2
+licensing:
+  code: { spdx: MIT, url: https://github.com/SYSTRAN/faster-whisper, commercial_use: true }
+  weights:
+    { spdx: MIT, url: https://huggingface.co/openai/whisper-large-v3-turbo, commercial_use: true }
+  verified: true
+  verified_on: 2026-12-04
+  evidence:
+    - { applies_to: code, source: github, repo: SYSTRAN/faster-whisper }
+    - { applies_to: weights, source: huggingface, repo: openai/whisper-large-v3-turbo }
+    - { applies_to: weights, source: huggingface, repo: dropbox-dash/faster-whisper-large-v3-turbo }
+  notes: >-
+    LICENSE files read: faster-whisper is MIT; Whisper large-v3-turbo weights are MIT. The
+    CTranslate2 conversion faster-whisper downloads (mobiuslabsgmbh/..., now redirected to
+    dropbox-dash/faster-whisper-large-v3-turbo) is also MIT.
+hardware: { cpu_ok: true, apple_silicon_ok: true, min_ram_gb: 4 }
+settings_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    beam_size: { type: integer, minimum: 1, maximum: 10, default: 5, title: Beam size }
+    vad_filter: { type: boolean, default: true, title: Trim silence }
+adapter: swar_engines.faster_whisper:FasterWhisperEngine

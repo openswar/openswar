@@ -1,0 +1,23 @@
+{
+  "name": "@swar/i18n",
+  "version": "0.1.0-rc.1",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "OpenSwar UI messages (ICU MessageFormat) and locale metadata shared by web and desktop.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./messages/*.json": "./messages/*.json"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "use-intl": "4.15.1"
+  },
+  "devDependencies": {
+    "typescript": "6.0.3",
+    "vitest": "5.1.2"
+  }
+}

@@ -1,0 +1,41 @@
+[project]
+name = "swar-python-workspace"
+version = "0.0.0"
+requires-python = ">=3.12,<3.14"
+dependencies = ["swar-engine-sdk", "swar-engines", "swar-worker", "swar-evals", "swar-sdk"]
+
+[tool.uv.sources]
+swar-engine-sdk = { workspace = true }
+swar-engines = { workspace = true }
+swar-worker = { workspace = true }
+swar-evals = { workspace = true }
+swar-sdk = { workspace = true }
+
+[tool.uv.workspace]
+members = ["python/*"]
+
+[dependency-groups]
+dev = ["pytest>=8.3", "ruff>=0.8", "mypy>=1.13", "types-PyYAML>=6.0", "grpcio-tools>=1.86,<2", "types-protobuf", "types-grpcio", "types-jsonschema", "pytest-asyncio>=1.2"]
+
+[tool.ruff]
+extend-exclude = ["python/workers/src/swar_worker/_proto"]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.mypy]
+strict = true
+plugins = ["pydantic.mypy"]
+exclude = ["_proto/"]
+
+[[tool.mypy.overrides]]
+module = ["kokoro_onnx.*", "faster_whisper.*", "sherpa_onnx.*", "soundfile.*", "av.*", "onnxruntime.*", "torch.*", "audioseal.*", "gliner.*", "tokenizers.*", "swar_worker._proto.*"]
+ignore_missing_imports = true
+follow_imports = "skip"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+addopts = "--import-mode=importlib"
+asyncio_default_fixture_loop_scope = "function"

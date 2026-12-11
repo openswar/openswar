@@ -1,0 +1,31 @@
+---
+title: OpenSwar
+description: Open-source voice AI. Text to speech, speech to text, voices, dubbing, agents and system-wide dictation, self-hosted.
+template: splash
+hero:
+  tagline: Open-source voice AI you can run yourself. Speech, voices, dubbing, agents and dictation in one product.
+  actions:
+    - text: Self-host in 5 minutes
+      link: /getting-started/quickstart/
+      icon: right-arrow
+    - text: API reference
+      link: /api/openai-compatible/
+      variant: minimal
+---
+
+import { Card, CardGrid } from "@astrojs/starlight/components";
+
+<CardGrid>
+  <Card title="OpenAI-compatible API" icon="seti:json">
+    Point existing clients at your server: `/v1/audio/speech`, `/v1/audio/transcriptions` and `/v1/models` work as-is.
+  </Card>
+  <Card title="Open models, verified licenses" icon="approve-check">
+    Defaults are commercially usable open-weight models. Every license is checked against its source, weekly.
+  </Card>
+  <Card title="Dictation everywhere" icon="laptop">
+    A desktop app that types what you say into any app, locally on your machine.
+  </Card>
+  <Card title="Built to scale" icon="rocket">
+    Stateless API, GPU worker pools, durable workflows and OpenTelemetry from day one.
+  </Card>
+</CardGrid>

@@ -1,0 +1,22 @@
+[project]
+name = "swar-engines"
+version = "0.1.0-rc.1"
+description = "Reference engine adapters for OpenSwar"
+license = "Apache-2.0"
+requires-python = ">=3.12,<3.14"
+dependencies = ["swar-engine-sdk", "numpy>=2.0"]
+
+[project.optional-dependencies]
+kokoro = ["kokoro-onnx>=0.6.1,<0.7"]
+faster-whisper = ["faster-whisper>=1.2.1,<2"]
+sherpa = ["sherpa-onnx>=2.0.3,<3"]
+
+[tool.uv.sources]
+swar-engine-sdk = { workspace = true }
+
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/swar_engines"]

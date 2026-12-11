@@ -1,0 +1,36 @@
+{
+  "name": "@swar/cli",
+  "version": "0.1.0-rc.1",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/openswar/openswar.git",
+    "directory": "packages/cli"
+  },
+  "homepage": "https://github.com/openswar/openswar#readme",
+  "bugs": "https://github.com/openswar/openswar/issues",
+  "description": "Command-line client for the OpenSwar API: speak, transcribe, voices, history and usage.",
+  "type": "module",
+  "bin": {
+    "swar": "./dist/main.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "typescript": "6.0.3",
+    "vitest": "5.1.2"
+  },
+  "dependencies": {
+    "@swar/sdk": "workspace:*"
+  }
+}

@@ -1,0 +1,425 @@
+# SPDX-License-Identifier: Apache-2.0
+# Realtime WebSocket contract (v0). Operations are described from the OpenSwar API's point of
+# view: it *receives* client events and *sends* server events.
+asyncapi: 3.0.0
+info:
+  title: OpenSwar Realtime API
+  version: 0.1.0
+  description: |
+    Low-latency streaming over WebSockets for incremental text-to-speech (feed text as an
+    LLM produces it, receive audio as soon as it is ready) and realtime speech-to-text
+    (dictation, live captions, agents).
+
+    Every frame is a JSON text frame with a `type` discriminator. As an optimisation,
+    clients MAY send raw audio as binary frames on the transcription channel; a binary
+    frame is equivalent to `audio.append` with that payload.
+
+    Events are ordered per connection. The server closes the socket with code 1000 after
+    `session.closed`, 1008 on authentication or policy failures and 1011 on internal errors.
+  license:
+    name: Apache-2.0
+    url: https://www.apache.org/licenses/LICENSE-2.0
+
+defaultContentType: application/json
+
+servers:
+  selfhosted:
+    host: "{host}"
+    protocol: wss
+    description: Your OpenSwar API (use ws:// only for localhost development).
+    variables:
+      host:
+        default: localhost:8080
+    security:
+      - $ref: "#/components/securitySchemes/apiKeyHeader"
+      - $ref: "#/components/securitySchemes/apiKeyQuery"
+
+channels:
+  speechStream:
+    address: /v1/audio/speech/stream
+    title: Streaming text-to-speech
+    description: Append text incrementally; audio is generated sentence by sentence and streamed back.
+    messages:
+      sessionUpdate: { $ref: "#/components/messages/TtsSessionUpdate" }
+      textAppend: { $ref: "#/components/messages/TextAppend" }
+      textFlush: { $ref: "#/components/messages/TextFlush" }
+      sessionClose: { $ref: "#/components/messages/SessionClose" }
+      sessionCreated: { $ref: "#/components/messages/TtsSessionCreated" }
+      audioDelta: { $ref: "#/components/messages/AudioDelta" }
+      audioDone: { $ref: "#/components/messages/AudioDone" }
+      sessionClosed: { $ref: "#/components/messages/SessionClosed" }
+      error: { $ref: "#/components/messages/Error" }
+
+  transcriptionStream:
+    address: /v1/audio/transcriptions/stream
+    title: Realtime speech-to-text
+    description: Stream microphone audio; receive partial and final transcripts per utterance.
+    messages:
+      sessionUpdate: { $ref: "#/components/messages/SttSessionUpdate" }
+      audioAppend: { $ref: "#/components/messages/AudioAppend" }
+      audioCommit: { $ref: "#/components/messages/AudioCommit" }
+      sessionClose: { $ref: "#/components/messages/SessionClose" }
+      sessionCreated: { $ref: "#/components/messages/SttSessionCreated" }
+      speechStarted: { $ref: "#/components/messages/SpeechStarted" }
+      speechStopped: { $ref: "#/components/messages/SpeechStopped" }
+      transcriptPartial: { $ref: "#/components/messages/TranscriptPartial" }
+      transcriptFinal: { $ref: "#/components/messages/TranscriptFinal" }
+      sessionClosed: { $ref: "#/components/messages/SessionClosed" }
+      error: { $ref: "#/components/messages/Error" }
+
+operations:
+  receiveSpeechInput:
+    action: receive
+    channel: { $ref: "#/channels/speechStream" }
+    summary: Client configures the session and appends text.
+    messages:
+      - $ref: "#/channels/speechStream/messages/sessionUpdate"
+      - $ref: "#/channels/speechStream/messages/textAppend"
+      - $ref: "#/channels/speechStream/messages/textFlush"
+      - $ref: "#/channels/speechStream/messages/sessionClose"
+  sendSpeechOutput:
+    action: send
+    channel: { $ref: "#/channels/speechStream" }
+    summary: Server streams audio for the text received so far.
+    messages:
+      - $ref: "#/channels/speechStream/messages/sessionCreated"
+      - $ref: "#/channels/speechStream/messages/audioDelta"
+      - $ref: "#/channels/speechStream/messages/audioDone"
+      - $ref: "#/channels/speechStream/messages/sessionClosed"
+      - $ref: "#/channels/speechStream/messages/error"
+  receiveTranscriptionInput:
+    action: receive
+    channel: { $ref: "#/channels/transcriptionStream" }
+    summary: Client configures the session and streams audio.
+    messages:
+      - $ref: "#/channels/transcriptionStream/messages/sessionUpdate"
+      - $ref: "#/channels/transcriptionStream/messages/audioAppend"
+      - $ref: "#/channels/transcriptionStream/messages/audioCommit"
+      - $ref: "#/channels/transcriptionStream/messages/sessionClose"
+  sendTranscriptionOutput:
+    action: send
+    channel: { $ref: "#/channels/transcriptionStream" }
+    summary: Server reports voice activity and partial/final transcripts.
+    messages:
+      - $ref: "#/channels/transcriptionStream/messages/sessionCreated"
+      - $ref: "#/channels/transcriptionStream/messages/speechStarted"
+      - $ref: "#/channels/transcriptionStream/messages/speechStopped"
+      - $ref: "#/channels/transcriptionStream/messages/transcriptPartial"
+      - $ref: "#/channels/transcriptionStream/messages/transcriptFinal"
+      - $ref: "#/channels/transcriptionStream/messages/sessionClosed"
+      - $ref: "#/channels/transcriptionStream/messages/error"
+
+components:
+  securitySchemes:
+    apiKeyHeader:
+      type: httpApiKey
+      name: x-api-key
+      in: header
+      description: Scoped API key (`audio` scope). Preferred for server-to-server clients.
+    apiKeyQuery:
+      type: httpApiKey
+      name: api_key
+      in: query
+      description: For browsers, which cannot set WebSocket headers. Use a short-lived key.
+
+  messages:
+    TtsSessionUpdate:
+      name: session.update
+      title: Configure speech session
+      summary: Must be the first client event; may be resent to change voice or settings between flushes.
+      payload: { $ref: "#/components/schemas/TtsSessionUpdate" }
+    TextAppend:
+      name: text.append
+      payload: { $ref: "#/components/schemas/TextAppend" }
+    TextFlush:
+      name: text.flush
+      summary: Synthesize all buffered text now, even mid-sentence.
+      payload: { $ref: "#/components/schemas/TextFlush" }
+    SessionClose:
+      name: session.close
+      summary: Finish pending work, then close the session.
+      payload: { $ref: "#/components/schemas/SessionClose" }
+    TtsSessionCreated:
+      name: session.created
+      payload: { $ref: "#/components/schemas/TtsSessionCreated" }
+    AudioDelta:
+      name: audio.delta
+      payload: { $ref: "#/components/schemas/AudioDelta" }
+    AudioDone:
+      name: audio.done
+      summary: All audio for the text up to the last flush has been sent.
+      payload: { $ref: "#/components/schemas/AudioDone" }
+    SessionClosed:
+      name: session.closed
+      payload: { $ref: "#/components/schemas/SessionClosed" }
+    Error:
+      name: error
+      payload: { $ref: "#/components/schemas/Error" }
+    SttSessionUpdate:
+      name: session.update
+      title: Configure transcription session
+      summary: Must be the first client event.
+      payload: { $ref: "#/components/schemas/SttSessionUpdate" }
+    AudioAppend:
+      name: audio.append
+      payload: { $ref: "#/components/schemas/AudioAppend" }
+    AudioCommit:
+      name: audio.commit
+      summary: End the current utterance now (push-to-talk release) instead of waiting for silence.
+      payload: { $ref: "#/components/schemas/AudioCommit" }
+    SttSessionCreated:
+      name: session.created
+      payload: { $ref: "#/components/schemas/SttSessionCreated" }
+    SpeechStarted:
+      name: vad.speech_started
+      payload: { $ref: "#/components/schemas/VadEvent" }
+    SpeechStopped:
+      name: vad.speech_stopped
+      payload: { $ref: "#/components/schemas/VadEvent" }
+    TranscriptPartial:
+      name: transcript.partial
+      summary: Unstable hypothesis for the current utterance; replaces the previous partial.
+      payload: { $ref: "#/components/schemas/TranscriptPartial" }
+    TranscriptFinal:
+      name: transcript.final
+      payload: { $ref: "#/components/schemas/TranscriptFinal" }
+
+  schemas:
+    EventType:
+      type: string
+      description: Discriminator present on every event.
+
+    AudioFormat:
+      type: string
+      enum: [pcm_s16le, mp3, opus, wav]
+      description: pcm_s16le is mono little-endian 16-bit; recommended for lowest latency.
+
+    TtsSessionUpdate:
+      type: object
+      additionalProperties: false
+      required: [type, voice]
+      properties:
+        type: { const: session.update }
+        model:
+          {
+            type: string,
+            description: "Engine id or OpenAI alias (tts-1); default engine if omitted.",
+          }
+        voice: { type: string }
+        language: { type: string, description: BCP 47 tag. }
+        format: { $ref: "#/components/schemas/AudioFormat", default: pcm_s16le }
+        sample_rate: { type: integer, enum: [16000, 22050, 24000, 44100, 48000], default: 24000 }
+        settings:
+          {
+            type: object,
+            description: Engine settings validated against the model's settings_schema.,
+          }
+        alignment:
+          { type: boolean, default: false, description: Include character timings in audio.delta. }
+        effects:
+          type: object
+          additionalProperties: false
+          description: Post-synthesis effects applied to each sentence.
+          properties:
+            filter: { type: string, enum: [none, telephone, radio, muffled, megaphone] }
+            space: { type: string, enum: [none, room, hall, cathedral] }
+            distance: { type: number, minimum: 0, maximum: 1 }
+            noise: { type: string, enum: [none, white, pink, brown, hum] }
+            noise_level_db: { type: number, minimum: -60, maximum: -10 }
+        apply_text_normalization:
+          {
+            type: string,
+            enum: [auto, on, off],
+            default: auto,
+            description: "Spell out currency, dates, times and units (auto: unless the engine does it itself).",
+          }
+        pronunciation_dictionaries:
+          {
+            type: array,
+            items: { type: string },
+            maxItems: 3,
+            description: "Pronunciation dictionary ids applied to later text, earlier ones winning.",
+          }
+
+    TextAppend:
+      type: object
+      additionalProperties: false
+      required: [type, text]
+      properties:
+        type: { const: text.append }
+        text: { type: string, maxLength: 10000 }
+
+    TextFlush:
+      type: object
+      additionalProperties: false
+      required: [type]
+      properties:
+        type: { const: text.flush }
+
+    SessionClose:
+      type: object
+      additionalProperties: false
+      required: [type]
+      properties:
+        type: { const: session.close }
+
+    TtsSessionCreated:
+      type: object
+      required: [type, session_id, model, voice, format, sample_rate]
+      properties:
+        type: { const: session.created }
+        session_id: { type: string }
+        model: { type: string }
+        voice: { type: string }
+        format: { $ref: "#/components/schemas/AudioFormat" }
+        sample_rate: { type: integer }
+
+    AudioDelta:
+      type: object
+      required: [type, seq, audio]
+      properties:
+        type: { const: audio.delta }
+        seq: { type: integer, minimum: 0, description: Monotonic per session. }
+        audio: { type: string, contentEncoding: base64 }
+        alignment:
+          type: object
+          required: [chars, start_ms, duration_ms]
+          properties:
+            chars: { type: array, items: { type: string } }
+            start_ms: { type: array, items: { type: number } }
+            duration_ms: { type: array, items: { type: number } }
+
+    AudioDone:
+      type: object
+      required: [type, chunks, duration_s]
+      properties:
+        type: { const: audio.done }
+        chunks: { type: integer, minimum: 0 }
+        duration_s: { type: number, minimum: 0 }
+
+    SessionClosed:
+      type: object
+      required: [type]
+      properties:
+        type: { const: session.closed }
+        usage:
+          type: object
+          properties:
+            characters: { type: integer, minimum: 0 }
+            audio_seconds: { type: number, minimum: 0 }
+
+    Error:
+      type: object
+      required: [type, code, message]
+      properties:
+        type: { const: error }
+        code:
+          type: string
+          enum:
+            [
+              invalid_event,
+              invalid_settings,
+              unknown_voice,
+              unknown_model,
+              unknown_dictionary,
+              unauthorized,
+              forbidden,
+              rate_limited,
+              engine_unavailable,
+              internal,
+            ]
+        message: { type: string }
+        fatal:
+          {
+            type: boolean,
+            description: When true the server closes the connection after this event.,
+          }
+
+    SttSessionUpdate:
+      type: object
+      additionalProperties: false
+      required: [type]
+      properties:
+        type: { const: session.update }
+        model: { type: string, description: "Engine id or OpenAI alias (whisper-1)." }
+        language: { type: string, description: BCP 47 tag; detected when omitted. }
+        encoding:
+          {
+            type: string,
+            enum: [pcm_s16le, pcm_mulaw, pcm_alaw],
+            default: pcm_s16le,
+            description: "pcm_s16le: mono 16-bit little-endian. pcm_mulaw / pcm_alaw: 8-bit G.711, one byte per sample, as telephony providers send it (usually at 8000 Hz).",
+          }
+        sample_rate: { type: integer, enum: [8000, 16000, 24000, 48000], default: 16000 }
+        keyterms: { type: array, maxItems: 100, items: { type: string, maxLength: 100 } }
+        partials: { type: boolean, default: true }
+        word_timestamps: { type: boolean, default: false }
+        vad:
+          type: object
+          description: Server-side voice activity detection. Disable for push-to-talk and use audio.commit.
+          properties:
+            enabled: { type: boolean, default: true }
+            silence_ms: { type: integer, minimum: 100, maximum: 5000, default: 600 }
+
+    AudioAppend:
+      type: object
+      additionalProperties: false
+      required: [type, audio]
+      properties:
+        type: { const: audio.append }
+        audio:
+          { type: string, contentEncoding: base64, description: Raw audio in the session encoding. }
+
+    AudioCommit:
+      type: object
+      additionalProperties: false
+      required: [type]
+      properties:
+        type: { const: audio.commit }
+
+    SttSessionCreated:
+      type: object
+      required: [type, session_id, model, sample_rate]
+      properties:
+        type: { const: session.created }
+        session_id: { type: string }
+        model: { type: string }
+        sample_rate: { type: integer }
+
+    VadEvent:
+      type: object
+      required: [type, utterance_id, at_s]
+      properties:
+        type: { type: string, enum: [vad.speech_started, vad.speech_stopped] }
+        utterance_id: { type: string }
+        at_s:
+          { type: number, minimum: 0, description: Seconds since the session's first audio sample. }
+
+    Word:
+      type: object
+      required: [word, start, end]
+      properties:
+        word: { type: string }
+        start: { type: number }
+        end: { type: number }
+        confidence: { type: number, minimum: 0, maximum: 1 }
+
+    TranscriptPartial:
+      type: object
+      required: [type, utterance_id, text]
+      properties:
+        type: { const: transcript.partial }
+        utterance_id: { type: string }
+        text: { type: string }
+
+    TranscriptFinal:
+      type: object
+      required: [type, utterance_id, text, start, end]
+      properties:
+        type: { const: transcript.final }
+        utterance_id: { type: string }
+        text: { type: string }
+        language: { type: string }
+        start: { type: number }
+        end: { type: number }
+        words: { type: array, items: { $ref: "#/components/schemas/Word" } }

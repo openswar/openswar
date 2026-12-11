@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: Apache-2.0
+// Internal contract between the control plane (services/api, services/realtime)
+// and the Python inference workers. Changes require an RFC (ADR-0003).
+syntax = "proto3";
+
+package swar.inference.v1;
+
+service Inference {
+  // Engines this worker can serve, with their manifests.
+  rpc ListEngines(ListEnginesRequest) returns (ListEnginesResponse);
+  // Text to speech. Streams encoded audio; the first message carries metadata.
+  rpc Synthesize(SynthesizeRequest) returns (stream SynthesizeResponse);
+  // Batch speech to text.
+  rpc Transcribe(TranscribeRequest) returns (TranscribeResponse);
+  // Replace stretches of audio with a beep or silence (redacting spoken personal data).
+  rpc MaskAudio(MaskAudioRequest) returns (MaskAudioResponse);
+  // Remove background noise and keep the voice (voice isolation).
+  rpc Denoise(DenoiseRequest) returns (DenoiseResponse);
+  // Look for the AudioSeal watermark that Synthesize adds to generated speech.
+  rpc DetectWatermark(DetectWatermarkRequest) returns (DetectWatermarkResponse);
+  // Names, addresses and other free-form entities in text (GLiNER).
+  // Turns a large upload (any audio or video FFmpeg reads) into compact 16 kHz mono Opus for
+  // recognition, streamed in so it never has to fit in one message.
+  rpc PrepareAudio(stream PrepareAudioRequest) returns (PrepareAudioResponse);
+  rpc RecognizeEntities(RecognizeEntitiesRequest) returns (RecognizeEntitiesResponse);
+  // Built-in voices of the enabled TTS engines (loads engines that are not loaded yet).
+  rpc ListVoices(ListVoicesRequest) returns (ListVoicesResponse);
+}
+
+message ListEnginesRequest {}
+
+message EngineInfo {
+  string id = 1;
+  string name = 2;
+  repeated string capabilities = 3;
+  repeated string features = 4;
+  repeated string languages = 5;
+  string code_license = 6;
+  string weights_license = 7;
+  bool commercially_usable = 8;
+  bool loaded = 9;
+  // JSON Schema of user-tunable settings (UI renders controls from it).
+  string settings_schema_json = 10;
+}
+
+message ListEnginesResponse { repeated EngineInfo engines = 1; }
+
+enum AudioFormat {
+  AUDIO_FORMAT_UNSPECIFIED = 0;
+  AUDIO_FORMAT_WAV = 1;
+  AUDIO_FORMAT_PCM_S16LE = 2;
+  AUDIO_FORMAT_MP3 = 3;
+  AUDIO_FORMAT_FLAC = 4;
+  AUDIO_FORMAT_OPUS = 5;
+  AUDIO_FORMAT_AAC = 6;  // ADTS stream
+  AUDIO_FORMAT_M4A = 7;  // AAC in an MP4 container
+  AUDIO_FORMAT_ULAW = 8; // raw G.711 mu-law, 8 kHz mono (telephony)
+}
+
+message SynthesizeRequest {
+  string engine_id = 1;
+  string text = 2;
+  string voice_id = 3;
+  string language = 4;
+  AudioFormat format = 5;
+  // Engine settings as a JSON object, validated against the engine's settings schema.
+  string settings_json = 6;
+  // Output sample rate in Hz; 0 keeps the engine's native rate. Ignored for ulaw (8 kHz).
+  int32 sample_rate = 7;
+  // Optional: `text` split into segments, some with explicit pronunciations (pronunciation
+  // dictionaries). Engines with the "phonemes" feature speak these; others speak `text`,
+  // which already carries every alias.
+  repeated TextSegment segments = 8;
+  // "auto" (default when empty): spell out currency, dates, units etc. unless the engine
+  // normalizes text itself; "on": always; "off": never. Audio tags are handled either way.
+  string text_normalization = 9;
+  // Optional post-processing as a JSON object: filter (telephone, radio, muffled, megaphone),
+  // space (room, hall, cathedral), distance (0-1), noise (white, pink, brown, hum),
+  // noise_level_db (-60 to -10). Empty: none.
+  string effects_json = 10;
+}
+
+message TextSegment {
+  string text = 1;
+  // IPA for this segment; empty means "pronounce `text` normally".
+  string phonemes = 2;
+}
+
+message SynthesizeResponse {
+  oneof payload {
+    AudioMeta meta = 1;
+    bytes audio = 2;
+  }
+}
+
+message AudioMeta {
+  int32 sample_rate = 1;
+  string mime_type = 2;
+  bool watermarked = 3;
+  double duration_s = 4;
+  // When each word of the spoken text is said, for engines with the "word_timestamps" feature.
+  // Words follow the text the engine spoke (after normalization and aliases).
+  repeated Word words = 5;
+}
+
+message TranscribeRequest {
+  string engine_id = 1;
+  // Encoded audio (any format ffmpeg/libsndfile can decode).
+  bytes audio = 2;
+  string language = 3; // empty = auto-detect
+  repeated string hotwords = 4;
+  bool word_timestamps = 5;
+  string settings_json = 6;
+  // Text that precedes or resembles the audio (spellings, names); guides recognition.
+  string prompt = 7;
+  // "transcribe" (default) or "translate" (to English; engines with the translation feature).
+  string task = 8;
+  // Label each word with its speaker (needs an engine with the diarize capability).
+  bool diarize = 9;
+  // Expected number of speakers when known; 0 = estimate.
+  int32 num_speakers = 10;
+  // Also detect non-speech sounds (needs an engine with the audio_events capability).
+  bool audio_events = 11;
+}
+
+// A non-speech sound in the audio, e.g. "laughter" from 3.0 s to 4.5 s.
+message AudioEvent {
+  string type = 1;
+  double start_s = 2;
+  double end_s = 3;
+  float confidence = 4;
+}
+
+message Word {
+  string word = 1;
+  double start_s = 2;
+  double end_s = 3;
+  double confidence = 4;
+  // "speaker_0", "speaker_1", … in order of first appearance; empty without diarization.
+  string speaker = 5;
+}
+
+message TranscribeResponse {
+  string text = 1;
+  string language = 2;
+  double duration_s = 3;
+  repeated Word words = 4;
+  // Distinct speakers found (0 without diarization).
+  int32 speakers = 5;
+  repeated AudioEvent events = 6;
+}
+
+message ListVoicesRequest {
+  // Empty = every enabled TTS engine that has a voice catalog.
+  string engine_id = 1;
+}
+
+message Voice {
+  string id = 1;
+  string engine_id = 2;
+  string name = 3;
+  // BCP 47; empty when unknown.
+  string language = 4;
+  // "female", "male" or empty.
+  string gender = 5;
+}
+
+message ListVoicesResponse { repeated Voice voices = 1; }
+
+message TimeSpan {
+  double start_s = 1;
+  double end_s = 2;
+}
+
+message MaskAudioRequest {
+  // Encoded audio (any format FFmpeg can decode).
+  bytes audio = 1;
+  repeated TimeSpan spans = 2;
+  AudioFormat format = 3;
+  // "beep" (default) or "silence".
+  string mode = 4;
+}
+
+message MaskAudioResponse {
+  bytes audio = 1;
+  string mime_type = 2;
+  int32 sample_rate = 3;
+  double duration_s = 4;
+}
+
+message DetectWatermarkRequest {
+  // Encoded audio (any format FFmpeg can decode).
+  bytes audio = 1;
+}
+
+message DetectWatermarkResponse {
+  // False when this worker has no watermark models (nothing was checked).
+  bool available = 1;
+  // Share of the audio, 0..1, in which a watermark was found.
+  double probability = 2;
+  bool detected = 3;
+  // The 16-bit message decoded from the audio, as 4 hex digits; empty when not detected.
+  string message = 4;
+  // True when the message is this worker's own (SWAR_WATERMARK_MESSAGE).
+  bool own_message = 5;
+  double duration_s = 6;
+}
+
+message DenoiseRequest {
+  // Encoded audio (any format FFmpeg can decode).
+  bytes audio = 1;
+  AudioFormat format = 2;
+  // Empty selects the default denoise engine.
+  string engine_id = 3;
+  // JSON object validated against the engine's settings schema.
+  string settings_json = 4;
+}
+
+message DenoiseResponse {
+  bytes audio = 1;
+  string mime_type = 2;
+  int32 sample_rate = 3;
+  double duration_s = 4;
+  string engine_id = 5;
+}
+
+message RecognizeEntitiesRequest {
+  string text = 1;
+  // Plain-word labels such as "person" or "address".
+  repeated string labels = 2;
+  // Minimum score, 0..1 (0 = the default, 0.5).
+  double threshold = 3;
+}
+
+message RecognizedEntity {
+  string label = 1;
+  // Offsets in Unicode code points into the text, end exclusive.
+  int32 start = 2;
+  int32 end = 3;
+  double score = 4;
+}
+
+message RecognizeEntitiesResponse {
+  // False when this worker has no entity model (nothing was checked).
+  bool available = 1;
+  repeated RecognizedEntity entities = 2;
+}
+
+message PrepareAudioRequest {
+  // The next piece of the file, in order.
+  bytes chunk = 1;
+}
+
+message PrepareAudioResponse {
+  // Ogg Opus, 16 kHz mono.
+  bytes audio = 1;
+  string mime_type = 2;
+  double duration_s = 3;
+}

@@ -1,0 +1,17 @@
+{
+  "name": "@swar/docs",
+  "version": "0.1.0-rc.1",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "dev": "astro dev --port 4321",
+    "build": "astro build",
+    "preview": "astro preview"
+  },
+  "dependencies": {
+    "@astrojs/starlight": "0.43.2",
+    "astro": "7.4.14",
+    "sharp": "0.35.6"
+  }
+}

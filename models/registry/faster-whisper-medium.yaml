@@ -1,0 +1,32 @@
+schema_version: 1
+id: faster-whisper-medium
+name: Whisper medium (faster-whisper)
+version: "1.0"
+homepage: https://github.com/SYSTRAN/faster-whisper
+capabilities: [stt]
+# Unlike large-v3-turbo, medium was trained on the translate task, so it serves
+# /v1/audio/translations (speech in any language → English text).
+features: [word_timestamps, language_detect, hotwords, translation]
+languages: ["*"]
+runtime: ctranslate2
+licensing:
+  code: { spdx: MIT, url: https://github.com/SYSTRAN/faster-whisper, commercial_use: true }
+  weights: { spdx: MIT, url: https://github.com/openai/whisper, commercial_use: true }
+  verified: true
+  verified_on: 2026-12-04
+  evidence:
+    - { applies_to: code, source: github, repo: SYSTRAN/faster-whisper }
+    - { applies_to: weights, source: github, repo: openai/whisper }
+    - { applies_to: weights, source: huggingface, repo: Systran/faster-whisper-medium }
+  notes: >-
+    openai/whisper states that its code and model weights are MIT; the CTranslate2
+    conversion faster-whisper downloads (Systran/faster-whisper-medium) is MIT. The
+    openai/whisper-medium Hugging Face card lists Apache-2.0, also permissive.
+hardware: { cpu_ok: true, apple_silicon_ok: true, min_ram_gb: 3 }
+settings_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    beam_size: { type: integer, minimum: 1, maximum: 10, default: 5, title: Beam size }
+    vad_filter: { type: boolean, default: true, title: Trim silence }
+adapter: swar_engines.faster_whisper:FasterWhisperEngine

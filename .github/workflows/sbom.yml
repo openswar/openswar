@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Software bill of materials (SPDX 2.3 JSON) for every dependency ecosystem in the
+# repo: pnpm-lock.yaml, uv.lock and Cargo.lock. Published as a build artifact on
+# main and attached to GitHub releases.
+name: sbom
+on:
+  push:
+    branches: [main]
+  release:
+    types: [published]
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  sbom:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # attach to releases
+    steps:
+      - uses: actions/checkout@v5
+      - uses: anchore/sbom-action@v0
+        with:
+          path: .
+          format: spdx-json
+          output-file: swar.spdx.json
+          artifact-name: swar.spdx.json
+          upload-release-assets: ${{ github.event_name == 'release' }}
+      - name: Scan the SBOM for known vulnerabilities
+        uses: anchore/scan-action@v6
+        with:
+          sbom: swar.spdx.json
+          fail-build: false
+          severity-cutoff: high

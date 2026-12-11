@@ -1,0 +1,40 @@
+schema_version: 1
+id: kokoro-82m
+name: Kokoro 82M
+version: "1.0"
+homepage: https://huggingface.co/hexgrad/Kokoro-82M
+capabilities: [tts]
+features: [phonemes, word_timestamps]
+languages: [en-US, en-GB, es, fr, hi, it, ja, pt-BR, zh]
+runtime: onnx
+licensing:
+  code: { spdx: MIT, url: https://github.com/thewh1teagle/kokoro-onnx, commercial_use: true }
+  weights:
+    { spdx: Apache-2.0, url: https://huggingface.co/hexgrad/Kokoro-82M, commercial_use: true }
+  verified: true
+  verified_on: 2026-12-04
+  evidence:
+    - { applies_to: code, source: github, repo: thewh1teagle/kokoro-onnx }
+    - { applies_to: weights, source: huggingface, repo: hexgrad/Kokoro-82M }
+  notes: >-
+    LICENSE files read: kokoro-onnx is MIT; the Kokoro-82M model card declares Apache-2.0 and
+    the ONNX files are conversions of those weights. kokoro-onnx depends on phonemizer and
+    espeak-ng (GPL-3.0): compatible with the AGPL worker, but binary distributions that bundle
+    espeak-ng are GPL-covered.
+hardware: { cpu_ok: true, apple_silicon_ok: true, min_ram_gb: 1 }
+latency_ms_first_chunk: 300
+settings_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    speed: { type: number, minimum: 0.5, maximum: 2.0, default: 1.0, title: Speed }
+artifacts:
+  - name: kokoro-v1.0.int8.onnx
+    url: https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/kokoro-v1.0.int8.onnx
+    sha256: ae315a79b623f244700e4afb9246c46a26066782e049ba174bf3ba433970ee9c
+    size_mb: 114
+  - name: voices-v1.0.bin
+    url: https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/voices-v1.0.bin
+    sha256: bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d
+    size_mb: 28
+adapter: swar_engines.kokoro:KokoroEngine

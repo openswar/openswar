@@ -1,0 +1,12 @@
+/* SPDX-License-Identifier: Apache-2.0 — Starlight accent mapped to OpenSwar's marigold. */
+:root {
+  --sl-color-accent-low: #3a2a12;
+  --sl-color-accent: #d9891f;
+  --sl-color-accent-high: #f6d6a4;
+  --sl-font: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+}
+:root[data-theme="light"] {
+  --sl-color-accent-low: #fbe9cc;
+  --sl-color-accent: #a8620c;
+  --sl-color-accent-high: #4a2c07;
+}

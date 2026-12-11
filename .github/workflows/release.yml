@@ -1,0 +1,202 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Release on a version tag (v0.1.0, v0.2.0-rc.1, ...):
+#   1. check the tag matches every version in the repo (tools/release/set-version.mjs)
+#   2. build api, web, worker and realtime images on native runners (amd64, plus arm64 once
+#      the repository is public),
+#      push them to GHCR with build provenance, and merge them into one tag per version
+#   3. open a DRAFT GitHub Release with the CHANGELOG section, install.sh and compose.yaml;
+#      a maintainer reviews and publishes it by hand
+#   4. only when the repository variable PUBLISH_PACKAGES is "true": publish @swar/sdk,
+#      @swar/cli and @swar/api-schema to npm and swar-sdk to PyPI with trusted publishing
+#      (OIDC, no long-lived tokens). Configure the trusted publishers on npm and PyPI first.
+name: release
+on:
+  push:
+    tags: ["v*.*.*"]
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+      prefix: ${{ steps.v.outputs.prefix }}
+      platforms: ${{ steps.v.outputs.platforms }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: v
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          case "$version" in *-*) prerelease=true ;; *) prerelease=false ;; esac
+          {
+            echo "version=$version"
+            echo "prerelease=$prerelease"
+            echo "prefix=ghcr.io/${GITHUB_REPOSITORY,,}"
+            # GitHub's free arm64 runners serve public repositories only; a private repo
+            # (release candidates before launch) builds amd64 images alone.
+            if [ "${{ github.event.repository.private }}" = "true" ]; then
+              echo 'platforms=[{"arch":"amd64","runner":"ubuntu-24.04"}]'
+            else
+              echo 'platforms=[{"arch":"amd64","runner":"ubuntu-24.04"},{"arch":"arm64","runner":"ubuntu-24.04-arm"}]'
+            fi
+          } >> "$GITHUB_OUTPUT"
+      - run: node tools/release/set-version.mjs --check "${{ steps.v.outputs.version }}"
+      - name: CHANGELOG has a section for this version
+        run: grep -q "^## \[${{ steps.v.outputs.version }}\]" CHANGELOG.md
+
+  build:
+    needs: check
+    strategy:
+      fail-fast: true
+      matrix:
+        service:
+          - { name: api, dockerfile: services/api/Dockerfile }
+          - { name: web, dockerfile: apps/web/Dockerfile }
+          - { name: worker, dockerfile: python/workers/Dockerfile }
+          - { name: realtime, dockerfile: services/realtime/Dockerfile }
+        platform: ${{ fromJSON(needs.check.outputs.platforms) }}
+    runs-on: ${{ matrix.platform.runner }}
+    permissions: { contents: read, packages: write }
+    env:
+      IMAGE: ${{ needs.check.outputs.prefix }}-${{ matrix.service.name }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          labels: |
+            org.opencontainers.image.licenses=AGPL-3.0-or-later
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.service.dockerfile }}
+          platforms: linux/${{ matrix.platform.arch }}
+          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          provenance: mode=max
+          sbom: true
+          cache-from: type=gha,scope=${{ matrix.service.name }}-${{ matrix.platform.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service.name }}-${{ matrix.platform.arch }}
+      - run: |
+          mkdir -p /tmp/digests
+          touch "/tmp/digests/${DIGEST#sha256:}"
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.service.name }}-${{ matrix.platform.arch }}
+          path: /tmp/digests/*
+          retention-days: 1
+
+  merge:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    permissions: { contents: read, packages: write }
+    strategy:
+      matrix:
+        service: [api, web, worker, realtime]
+    env:
+      IMAGE: ${{ needs.check.outputs.prefix }}-${{ matrix.service }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: digests-${{ matrix.service }}-*
+          path: /tmp/digests
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # v1.2.3 -> 1.2.3, 1.2 and latest; a pre-release (1.2.3-rc.1) gets only its own tag.
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+          flavor: |
+            latest=auto
+      - working-directory: /tmp/digests
+        run: |
+          mapfile -t tags < <(jq -r '.tags[] | "-t", .' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          sources=()
+          for digest in *; do sources+=("$IMAGE@sha256:$digest"); done
+          docker buildx imagetools create "${tags[@]}" "${sources[@]}"
+      - run: docker buildx imagetools inspect "$IMAGE:${{ needs.check.outputs.version }}"
+
+  draft-release:
+    needs: [check, merge]
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v5
+      - name: Release notes from CHANGELOG.md
+        run: |
+          awk -v v="${{ needs.check.outputs.version }}" '
+            $0 ~ "^## \\[" v "\\]" { on = 1; next }
+            on && /^## \[/ { exit }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          test -s notes.md
+      - name: Create a draft release (a maintainer publishes it)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          flags=(--draft --verify-tag --title "OpenSwar ${{ needs.check.outputs.version }}" --notes-file notes.md)
+          if [ "${{ needs.check.outputs.prerelease }}" = "true" ]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" "${flags[@]}" \
+            deploy/install.sh deploy/compose/compose.yaml
+
+  npm:
+    needs: [check, draft-release]
+    if: vars.PUBLISH_PACKAGES == 'true'
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions: { contents: read, id-token: write }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with: { node-version-file: .nvmrc, cache: pnpm, registry-url: "https://registry.npmjs.org" }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @swar/sdk --filter @swar/cli build
+      # pnpm pack rewrites workspace:* to real versions; npm publish then uses OIDC
+      # trusted publishing and attaches provenance automatically.
+      - run: |
+          tag=latest
+          if [ "${{ needs.check.outputs.prerelease }}" = "true" ]; then tag=next; fi
+          mkdir -p /tmp/pack
+          for pkg in api-schema sdk-ts cli; do
+            (cd "packages/$pkg" && pnpm pack --pack-destination /tmp/pack)
+          done
+          for tgz in /tmp/pack/swar-api-schema-*.tgz /tmp/pack/swar-sdk-*.tgz /tmp/pack/swar-cli-*.tgz; do
+            npm publish "$tgz" --access public --tag "$tag"
+          done
+
+  pypi:
+    needs: [check, draft-release]
+    if: vars.PUBLISH_PACKAGES == 'true'
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions: { contents: read, id-token: write }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+      - run: uv build --package swar-sdk --out-dir dist
+      - uses: pypa/gh-action-pypi-publish@release/v1

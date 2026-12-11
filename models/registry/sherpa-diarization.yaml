@@ -1,0 +1,52 @@
+schema_version: 1
+id: sherpa-diarization
+name: Speaker diarization (pyannote segmentation + CAM++, sherpa-onnx)
+version: "1.0"
+homepage: https://github.com/k2-fsa/sherpa-onnx
+capabilities: [diarize, speaker_embed]
+languages: ["*"]
+runtime: onnx
+licensing:
+  code: { spdx: Apache-2.0, url: https://github.com/k2-fsa/sherpa-onnx, commercial_use: true }
+  weights:
+    spdx: MIT AND Apache-2.0
+    url: https://huggingface.co/pyannote/segmentation-3.0
+    commercial_use: true
+  verified: true
+  verified_on: 2026-12-05
+  evidence:
+    - { applies_to: code, source: github, repo: k2-fsa/sherpa-onnx }
+    - { applies_to: weights, source: huggingface, repo: pyannote/segmentation-3.0, spdx: MIT }
+    - applies_to: weights
+      source: modelscope
+      repo: iic/speech_campplus_sv_en_voxceleb_16k
+      spdx: Apache-2.0
+    - { applies_to: weights, source: github, repo: modelscope/3D-Speaker, spdx: Apache-2.0 }
+  notes: >-
+    Segmentation: pyannote/segmentation-3.0 (MIT; gated on Hugging Face only to collect
+    contact details), downloaded as the ONNX export sherpa-onnx publishes in its
+    speaker-segmentation-models release. Embeddings: 3D-Speaker CAM++ trained on VoxCeleb
+    (ModelScope iic/speech_campplus_sv_en_voxceleb_16k, Apache-2.0), ONNX export from the
+    sherpa-onnx speaker-recongition-models release (checksum matches its checksum.txt).
+hardware: { cpu_ok: true, apple_silicon_ok: true, min_ram_gb: 1 }
+settings_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    threshold:
+      type: number
+      minimum: 0.3
+      maximum: 1.2
+      default: 0.7
+      title: Speaker separation
+      description: Lower finds more speakers when their number is unknown.
+artifacts:
+  - name: sherpa-onnx-pyannote-segmentation-3-0.tar.bz2
+    url: https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2
+    sha256: 24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488
+    size_mb: 7
+  - name: 3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx
+    url: https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx
+    sha256: 98daf9bcf1c8abf3db374fec4c27a5eda7c58705bb3f180d057b085a72a88bb5
+    size_mb: 30
+adapter: swar_engines.sherpa_diarization:SherpaDiarizationEngine

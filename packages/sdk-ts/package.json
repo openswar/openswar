@@ -1,0 +1,40 @@
+{
+  "name": "@swar/sdk",
+  "version": "0.1.0-rc.1",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/openswar/openswar.git",
+    "directory": "packages/sdk-ts"
+  },
+  "homepage": "https://github.com/openswar/openswar#readme",
+  "bugs": "https://github.com/openswar/openswar/issues",
+  "description": "TypeScript SDK for the OpenSwar API: speech, transcription, realtime WebSockets, voices, history and usage.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "generate": "openapi-typescript ../api-schema/openapi.json -o src/generated/openapi.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "openapi-typescript": "7.13.0",
+    "typescript": "6.0.3",
+    "vitest": "5.1.2"
+  }
+}
