@@ -1,0 +1,20 @@
+[package]
+name = "swar-dictate-core"
+description = "Local dictation engine: microphone capture, on-device Whisper, text formatting"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+# GPU acceleration on Apple silicon.
+metal = ["whisper-rs/metal"]
+
+[dependencies]
+cpal = "0.18.2"
+swar-dictation = { path = "../dictation" }
+thiserror.workspace = true
+tracing.workspace = true
+whisper-rs = "0.16.0"

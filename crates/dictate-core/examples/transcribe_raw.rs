@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+//! `transcribe_raw MODEL.bin AUDIO.f32 [lang]`: AUDIO is 16 kHz mono little-endian f32,
+//! for example `ffmpeg -i in.wav -ar 16000 -ac 1 -f f32le out.f32`.
+
+use std::{env, fs, path::PathBuf};
+use swar_dictate_core::Dictator;
+
+fn main() {
+    let mut args = env::args().skip(1);
+    let model = PathBuf::from(args.next().expect("model path"));
+    let audio = fs::read(args.next().expect("audio path")).expect("read audio");
+    let samples: Vec<f32> = audio
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
+        .collect();
+    let mut d = Dictator::load(&model).expect("load model");
+    d.language = args.next();
+    println!("{}", d.transcribe(&samples).expect("transcribe"));
+}
