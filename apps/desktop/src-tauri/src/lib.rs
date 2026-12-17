@@ -3,6 +3,8 @@
 //! Closing a window hides it; the app keeps running in the tray (dictation is
 //! always-on). Quit from the tray menu.
 
+mod dictation;
+
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
@@ -110,12 +112,16 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 pub fn run() {
     tauri::Builder::default()
         // A second launch focuses the running instance instead of starting another.
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main(app)
         }))
         .invoke_handler(tauri::generate_handler![open_settings, open_create])
         .setup(|app| {
             build_tray(app.handle())?;
+            if let Err(e) = dictation::setup(app.handle()) {
+                eprintln!("dictation hotkey unavailable: {e}");
+            }
             Ok(())
         })
         .on_window_event(|window, event| {

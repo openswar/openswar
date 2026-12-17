@@ -16,5 +16,12 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2.8", features = [] }
 
 [dependencies]
+arboard = "3.7.0"
+enigo = "0.6.1"
+swar-dictate-core = { path = "../../../crates/dictate-core" }
 tauri = { version = "2.13", features = ["tray-icon"] }
+tauri-plugin-global-shortcut = "2.4.1"
 tauri-plugin-single-instance = "2.5"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+swar-dictate-core = { path = "../../../crates/dictate-core", features = ["metal"] }
