@@ -123,7 +123,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        # macOS is built by the release workflow; GitHub's macOS arm64 runners were out of
+        # capacity on 2026-12-17 and left this job unscheduled.
+        os: [windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
