@@ -28,6 +28,8 @@ fn chirp(_name: &str) {
 enum Command {
     Start,
     Stop,
+    /// Free the model, then answer.
+    Quit(Sender<()>),
 }
 
 /// Handle used by the hotkey callback to talk to the worker thread.
@@ -115,6 +117,12 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                         Err(e) => eprintln!("microphone: {e}"),
                     },
                     Command::Start => {}
+                    Command::Quit(done) => {
+                        drop(recording.take());
+                        drop(dictator);
+                        let _ = done.send(());
+                        return;
+                    }
                     Command::Stop => {
                         let Some(rec) = recording.take() else {
                             continue;
@@ -146,7 +154,9 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             .name("fn-key".into())
             .spawn(move || {
                 // Permissions can be granted while we run, so keep trying.
-                crate::macos::can_paste(true);
+                if !crate::macos::can_paste(true) {
+                    log("waiting for the Accessibility permission");
+                }
                 if !crate::macos::request_listen() {
                     log("waiting for the Input Monitoring permission");
                 }
@@ -179,6 +189,20 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             }
         })?;
     Ok(())
+}
+
+/// Frees the speech model before the process exits. whisper.cpp aborts in its exit handlers
+/// if a model still holds GPU memory. Waits for a transcription in progress.
+pub fn shutdown(app: &AppHandle) {
+    let Some(state) = app.try_state::<Dictation>() else {
+        return;
+    };
+    let (done, finished) = mpsc::channel();
+    if state.0.send(Command::Quit(done)).is_ok()
+        && finished.recv_timeout(Duration::from_secs(10)).is_err()
+    {
+        log("the speech model was not released before exit");
+    }
 }
 
 /// Puts `text` on the clipboard, presses paste, then restores the previous clipboard text.
