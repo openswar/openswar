@@ -16,6 +16,14 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 /// Hold this to dictate.
 pub const HOTKEY: &str = "CmdOrCtrl+Shift+Space";
 
+/// A short system sound so you know the microphone is live and when text is on its way.
+fn chirp(_name: &str) {
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("afplay")
+        .arg(format!("/System/Library/Sounds/{_name}.aiff"))
+        .spawn();
+}
+
 enum Command {
     Start,
     Stop,
@@ -53,7 +61,10 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             while let Ok(cmd) = rx.recv() {
                 match cmd {
                     Command::Start if recording.is_none() => match Recording::start() {
-                        Ok(r) => recording = Some(r),
+                        Ok(r) => {
+                            chirp("Tink");
+                            recording = Some(r);
+                        }
                         Err(e) => eprintln!("microphone: {e}"),
                     },
                     Command::Start => {}
@@ -62,6 +73,7 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                             continue;
                         };
                         let samples = rec.finish();
+                        chirp("Pop");
                         let Some(d) = dictator.as_ref() else { continue };
                         match d.transcribe(&samples) {
                             Ok(text) if !text.is_empty() => {
@@ -76,6 +88,20 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         })?;
+    #[cfg(target_os = "macos")]
+    {
+        let fn_tx = tx.clone();
+        std::thread::Builder::new()
+            .name("fn-key".into())
+            .spawn(move || {
+                let result = crate::fn_key::listen(move |down| {
+                    let _ = fn_tx.send(if down { Command::Start } else { Command::Stop });
+                });
+                if let Err(e) = result {
+                    eprintln!("{e}");
+                }
+            })?;
+    }
     app.manage(Dictation(tx));
 
     let shortcut: Shortcut = HOTKEY.parse()?;

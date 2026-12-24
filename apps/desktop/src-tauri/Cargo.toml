@@ -24,4 +24,6 @@ tauri-plugin-global-shortcut = "2.4.1"
 tauri-plugin-single-instance = "2.5"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10.1"
+core-graphics = "0.25.0"
 swar-dictate-core = { path = "../../../crates/dictate-core", features = ["metal"] }

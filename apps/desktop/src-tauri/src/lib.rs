@@ -4,6 +4,8 @@
 //! always-on). Quit from the tray menu.
 
 mod dictation;
+#[cfg(target_os = "macos")]
+mod fn_key;
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
