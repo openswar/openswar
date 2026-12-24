@@ -4,6 +4,9 @@
 use serde::Serialize;
 use tauri::AppHandle;
 
+use crate::dictation::{self, Issue};
+use crate::model::{self, ModelState};
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SetupStatus {
@@ -11,46 +14,48 @@ pub struct SetupStatus {
     needs_permissions: bool,
     microphone: bool,
     accessibility: bool,
-    input_monitoring: bool,
     /// The Fn key does not also open the emoji picker or Apple's dictation.
     fn_key: bool,
-    model: bool,
-    /// Where the speech model is expected, to help when it is missing.
-    model_path: String,
+    model: ModelState,
+    last_issue: Option<Issue>,
 }
 
 impl SetupStatus {
     /// Everything dictation cannot work without. A busy Fn key is only a nuisance.
     pub fn is_ready(&self) -> bool {
-        self.microphone && self.accessibility && self.input_monitoring && self.model
+        self.microphone
+            && self.accessibility
+            && matches!(self.model, ModelState::Ready | ModelState::Loading)
     }
 }
 
-pub fn status(app: &AppHandle) -> SetupStatus {
-    let model = crate::dictation::model_path(app);
+pub fn status() -> SetupStatus {
     #[cfg(target_os = "macos")]
-    let (microphone, accessibility, input_monitoring, fn_key) = (
+    let (microphone, accessibility, fn_key) = (
         crate::macos::microphone() == crate::macos::Microphone::Granted,
         crate::macos::can_paste(false),
-        crate::macos::can_listen(),
         crate::macos::fn_key_is_free(),
     );
     #[cfg(not(target_os = "macos"))]
-    let (microphone, accessibility, input_monitoring, fn_key) = (true, true, true, true);
+    let (microphone, accessibility, fn_key) = (true, true, true);
     SetupStatus {
         needs_permissions: cfg!(target_os = "macos"),
         microphone,
         accessibility,
-        input_monitoring,
         fn_key,
-        model: model.exists(),
-        model_path: model.display().to_string(),
+        model: model::state(),
+        last_issue: dictation::issue(),
     }
 }
 
 #[tauri::command]
-pub fn setup_status(app: AppHandle) -> SetupStatus {
-    status(&app)
+pub fn setup_status() -> SetupStatus {
+    status()
+}
+
+#[tauri::command]
+pub fn download_model(app: AppHandle) {
+    dictation::download_model(&app);
 }
 
 /// Asks for one item: the system dialog where macOS has one, then the settings page.
@@ -72,10 +77,6 @@ pub fn setup_fix(step: &str) -> Result<(), String> {
             "accessibility" => {
                 macos::can_paste(true);
                 format!("{PRIVACY}Privacy_Accessibility")
-            }
-            "inputMonitoring" => {
-                macos::request_listen();
-                format!("{PRIVACY}Privacy_ListenEvent")
             }
             "fnKey" => {
                 "x-apple.systempreferences:com.apple.Keyboard-Settings.extension".to_string()

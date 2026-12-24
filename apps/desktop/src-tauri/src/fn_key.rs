@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Listens for the Fn (Globe) key on macOS. The normal global-shortcut API cannot see Fn,
 //! because it is a modifier flag rather than a key, so we watch modifier changes through a
-//! listen-only event tap. macOS asks for the Input Monitoring permission the first time.
+//! event tap. The tap is a filtering one, although it changes nothing: those come with the
+//! Accessibility permission we need for pasting anyway, while a listen-only tap would need a
+//! third permission, Input Monitoring.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -12,15 +14,25 @@ use core_graphics::event::{
 };
 
 /// Calls `on_change(true)` when Fn goes down and `on_change(false)` when it comes up.
-/// Blocks the calling thread, so run it on a dedicated thread.
+/// Blocks the calling thread until macOS turns the tap off; call it again to continue.
 pub fn listen(on_change: impl Fn(bool) + 'static) -> Result<(), String> {
     let down = AtomicBool::new(false);
     CGEventTap::with_enabled(
         CGEventTapLocation::Session,
         CGEventTapPlacement::HeadInsertEventTap,
-        CGEventTapOptions::ListenOnly,
+        CGEventTapOptions::Default,
         vec![CGEventType::FlagsChanged],
-        |_, _, event| {
+        |_, kind, event| {
+            if matches!(
+                kind,
+                CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput
+            ) {
+                if down.swap(false, Ordering::SeqCst) {
+                    on_change(false);
+                }
+                CFRunLoop::get_current().stop();
+                return CallbackResult::Keep;
+            }
             let fn_down = event
                 .get_flags()
                 .contains(CGEventFlags::CGEventFlagSecondaryFn);
@@ -31,9 +43,5 @@ pub fn listen(on_change: impl Fn(bool) + 'static) -> Result<(), String> {
         },
         CFRunLoop::run_current,
     )
-    .map_err(|()| {
-        "cannot watch the Fn key: allow this app (or Terminal) under System Settings > \
-         Privacy & Security > Input Monitoring, then start it again"
-            .to_string()
-    })
+    .map_err(|()| "cannot watch the Fn key".to_string())
 }

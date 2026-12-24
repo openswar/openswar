@@ -4458,12 +4458,14 @@ dependencies = [
  "objc2",
  "objc2-foundation",
  "serde",
+ "sha2",
  "swar-dictate-core",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",
  "tauri-plugin-global-shortcut",
  "tauri-plugin-single-instance",
+ "ureq",
 ]
 
 [[package]]
@@ -5496,6 +5498,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d14ef2a0a9a4a8ae4425f87bf7e33a29dcbb7ccfa382d5becaae62dca7e588a4"
 dependencies = [
  "base64 0.23.1",
+ "flate2",
  "log",
  "percent-encoding",
  "rustls",

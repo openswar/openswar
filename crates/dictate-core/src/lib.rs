@@ -29,7 +29,7 @@ pub enum Error {
 /// A running microphone capture. Drop or call [`Recording::finish`] to stop.
 pub struct Recording {
     stream: cpal::Stream,
-    samples: Arc<Mutex<Vec<f32>>>,
+    channels: Arc<Mutex<Vec<Channel>>>,
 }
 
 impl Recording {
@@ -41,27 +41,22 @@ impl Recording {
         let config = device
             .default_input_config()
             .map_err(|e| Error::Audio(e.to_string()))?;
-        let channels = config.channels() as usize;
-        let rate = config.sample_rate() as f64;
-        let samples = Arc::new(Mutex::new(Vec::new()));
-        let sink = Arc::clone(&samples);
-        let mut resampler = Resampler::new(rate, f64::from(SAMPLE_RATE));
+        let count = usize::from(config.channels()).max(1);
+        let step = f64::from(config.sample_rate()) / f64::from(SAMPLE_RATE);
+        let channels = Arc::new(Mutex::new(vec![Channel::new(step); count]));
+        let sink = Arc::clone(&channels);
         let on_error = |e| tracing::warn!("microphone stream error: {e}");
 
         let stream = match config.sample_format() {
             cpal::SampleFormat::F32 => device.build_input_stream(
                 config.config(),
-                move |data: &[f32], _| push(&sink, &mut resampler, data, channels, |s| s),
+                move |data: &[f32], _| push(&sink, data, |s| s),
                 on_error,
                 None,
             ),
             cpal::SampleFormat::I16 => device.build_input_stream(
                 config.config(),
-                move |data: &[i16], _| {
-                    push(&sink, &mut resampler, data, channels, |s| {
-                        f32::from(s) / 32768.0
-                    })
-                },
+                move |data: &[i16], _| push(&sink, data, |s| f32::from(s) / 32768.0),
                 on_error,
                 None,
             ),
@@ -69,64 +64,94 @@ impl Recording {
         }
         .map_err(|e| Error::Audio(e.to_string()))?;
         stream.play().map_err(|e| Error::Audio(e.to_string()))?;
-        Ok(Self { stream, samples })
+        Ok(Self { stream, channels })
     }
 
-    /// Stops capturing and returns 16 kHz mono samples.
+    /// Stops capturing and returns 16 kHz mono samples at the level the device delivered:
+    /// the loudest channel. Mixing would be worse, because the microphones of an array hear
+    /// the voice slightly apart and partly cancel, and some interfaces leave channels empty.
     pub fn finish(self) -> Vec<f32> {
         drop(self.stream);
-        std::mem::take(&mut *self.samples.lock().unwrap_or_else(|p| p.into_inner()))
+        let channels =
+            std::mem::take(&mut *self.channels.lock().unwrap_or_else(|p| p.into_inner()));
+        loudest(channels)
     }
 }
 
-fn push<T: Copy>(
-    sink: &Mutex<Vec<f32>>,
-    resampler: &mut Resampler,
-    data: &[T],
-    channels: usize,
-    to_f32: impl Fn(T) -> f32,
-) {
-    let mut out = sink.lock().unwrap_or_else(|p| p.into_inner());
-    for frame in data.chunks(channels.max(1)) {
-        let mono = frame.iter().map(|&s| to_f32(s)).sum::<f32>() / frame.len() as f32;
-        if let Some(s) = resampler.next(mono)
-            && out.len() < MAX_SAMPLES
-        {
-            out.push(s);
+fn loudest(channels: Vec<Channel>) -> Vec<f32> {
+    let energy = |c: &Channel| c.samples.iter().map(|s| f64::from(s * s)).sum::<f64>();
+    channels
+        .into_iter()
+        .max_by(|a, b| energy(a).total_cmp(&energy(b)))
+        .map(|c| c.samples)
+        .unwrap_or_default()
+}
+
+fn push<T: Copy>(sink: &Mutex<Vec<Channel>>, data: &[T], to_f32: impl Fn(T) -> f32) {
+    let mut channels = sink.lock().unwrap_or_else(|p| p.into_inner());
+    for frame in data.chunks(channels.len().max(1)) {
+        for (channel, &sample) in channels.iter_mut().zip(frame) {
+            channel.push(to_f32(sample));
         }
     }
 }
 
-/// Linear-interpolation resampler, enough for speech recognition input.
-struct Resampler {
+/// One input channel, converted to 16 kHz. Each output sample is the average of the input
+/// it covers, which also filters out most of what 16 kHz cannot represent.
+#[derive(Clone)]
+struct Channel {
+    /// Input samples per output sample.
     step: f64,
-    pos: f64,
-    prev: f32,
+    /// Input still needed for the next output sample.
+    left: f64,
+    sum: f64,
+    samples: Vec<f32>,
 }
 
-impl Resampler {
-    fn new(from: f64, to: f64) -> Self {
+impl Channel {
+    fn new(step: f64) -> Self {
         Self {
-            step: from / to,
-            pos: 0.0,
-            prev: 0.0,
+            step,
+            left: step,
+            sum: 0.0,
+            samples: Vec::new(),
         }
     }
 
-    /// Feed one input sample; returns an output sample when one falls due.
-    fn next(&mut self, sample: f32) -> Option<f32> {
-        let out = if self.pos < 1.0 {
-            let frac = self.pos as f32;
-            let v = self.prev + (sample - self.prev) * frac;
-            self.pos += self.step;
-            Some(v)
-        } else {
-            None
-        };
-        self.pos -= 1.0;
-        self.prev = sample;
-        out
+    fn push(&mut self, sample: f32) {
+        let sample = f64::from(sample);
+        let mut width = 1.0;
+        while width >= self.left {
+            self.sum += sample * self.left;
+            width -= self.left;
+            if self.samples.len() < MAX_SAMPLES {
+                self.samples.push((self.sum / self.step) as f32);
+            }
+            self.sum = 0.0;
+            self.left = self.step;
+        }
+        self.sum += sample * width;
+        self.left -= width;
     }
+}
+
+/// Largest absolute sample.
+pub fn peak(samples: &[f32]) -> f32 {
+    samples.iter().fold(0.0, |max, s| max.max(s.abs()))
+}
+
+/// Raises quiet recordings to a normal level. MacBook microphones deliver raw audio where
+/// ordinary speech can peak below 0.01.
+fn normalize(samples: &[f32]) -> Vec<f32> {
+    const TARGET: f32 = 0.5;
+    const MAX_GAIN: f32 = 300.0;
+    let peak = peak(samples);
+    let gain = if peak > 0.0 {
+        (TARGET / peak).clamp(1.0, MAX_GAIN)
+    } else {
+        1.0
+    };
+    samples.iter().map(|s| s * gain).collect()
 }
 
 /// A loaded Whisper model plus the text formatter.
@@ -155,7 +180,8 @@ impl Dictator {
 
     /// Transcribes 16 kHz mono samples and applies the deterministic formatter.
     pub fn transcribe(&self, samples: &[f32]) -> Result<String, Error> {
-        if samples.len() < SAMPLE_RATE as usize / 4 {
+        // Given digital silence, Whisper answers "Thank you."
+        if samples.len() < SAMPLE_RATE as usize / 4 || peak(samples) < 1e-5 {
             return Ok(String::new());
         }
         let mut state = self
@@ -171,11 +197,19 @@ impl Dictator {
         params.set_print_timestamps(false);
         params.set_no_context(true);
         state
-            .full(params, samples)
+            .full(params, &normalize(samples))
             .map_err(|e| Error::Transcribe(e.to_string()))?;
         let mut raw = String::new();
         for segment in state.as_iter() {
+            // Whisper invents text for background noise but reports that it heard no speech.
+            if segment.no_speech_probability() > 0.6 {
+                continue;
+            }
             raw.push_str(&segment.to_string());
+        }
+        // Background noise can come back as lone punctuation.
+        if !raw.chars().any(char::is_alphanumeric) {
+            return Ok(String::new());
         }
         Ok(self.formatter.format(raw.trim()))
     }
@@ -185,17 +219,40 @@ impl Dictator {
 mod tests {
     use super::*;
 
-    #[test]
-    fn resampler_halves_the_rate() {
-        let mut r = Resampler::new(32_000.0, 16_000.0);
-        let out: Vec<f32> = (0..100).filter_map(|i| r.next(i as f32)).collect();
-        assert!((49..=51).contains(&out.len()), "got {}", out.len());
+    fn convert(rate: u32, input: impl Iterator<Item = f32>) -> Vec<f32> {
+        let mut channel = Channel::new(f64::from(rate) / f64::from(SAMPLE_RATE));
+        input.for_each(|s| channel.push(s));
+        channel.samples
     }
 
     #[test]
-    fn resampler_keeps_the_rate_when_equal() {
-        let mut r = Resampler::new(16_000.0, 16_000.0);
-        let out: Vec<f32> = (0..100).filter_map(|i| r.next(i as f32)).collect();
-        assert_eq!(out.len(), 100);
+    fn converts_common_rates_to_16_khz() {
+        for rate in [8_000, 16_000, 44_100, 48_000, 96_000] {
+            let out = convert(rate, (0..rate).map(|_| 0.25));
+            assert!(out.len().abs_diff(16_000) <= 1, "{rate}: {}", out.len());
+            assert!(out.iter().all(|s| (s - 0.25).abs() < 1e-4), "{rate}");
+        }
+    }
+
+    #[test]
+    fn keeps_samples_when_the_rate_matches() {
+        assert_eq!(
+            convert(16_000, [0.1, -0.2, 0.3].into_iter()),
+            [0.1, -0.2, 0.3]
+        );
+    }
+
+    #[test]
+    fn uses_the_loudest_channel() {
+        let sink = Mutex::new(vec![Channel::new(1.0); 3]);
+        push(&sink, &[0.0f32, 0.1, 0.5, 0.0, 0.1, -0.5], |s| s);
+        assert_eq!(loudest(sink.into_inner().unwrap()), [0.5, -0.5]);
+    }
+
+    #[test]
+    fn raises_quiet_speech_but_leaves_loud_speech_alone() {
+        assert!((peak(&normalize(&[0.003, -0.001])) - 0.5).abs() < 1e-6);
+        assert_eq!(normalize(&[0.9, -0.8]), [0.9, -0.8]);
+        assert_eq!(normalize(&[0.0; 3]), [0.0; 3]);
     }
 }

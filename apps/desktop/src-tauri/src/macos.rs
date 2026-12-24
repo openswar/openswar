@@ -13,30 +13,12 @@ unsafe extern "C" {
     fn AXIsProcessTrustedWithOptions(options: CFDictionaryRef) -> bool;
 }
 
-#[link(name = "CoreGraphics", kind = "framework")]
-unsafe extern "C" {
-    fn CGPreflightListenEventAccess() -> bool;
-    fn CGRequestListenEventAccess() -> bool;
-}
-
 /// Whether we may send keystrokes (Accessibility). `prompt` shows the system dialog if not.
 pub fn can_paste(prompt: bool) -> bool {
     let key = CFString::from_static_string("AXTrustedCheckOptionPrompt");
     let options = CFDictionary::from_CFType_pairs(&[(key, CFBoolean::from(prompt))]);
     // SAFETY: `options` is a valid CFDictionary that outlives the call.
     unsafe { AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef()) }
-}
-
-/// Whether we may watch the Fn key (Input Monitoring).
-pub fn can_listen() -> bool {
-    // SAFETY: no arguments, no preconditions.
-    unsafe { CGPreflightListenEventAccess() }
-}
-
-/// Asks for Input Monitoring; macOS shows the dialog at most once.
-pub fn request_listen() -> bool {
-    // SAFETY: no arguments, no preconditions.
-    unsafe { CGRequestListenEventAccess() }
 }
 
 /// Presses Cmd+V. Uses the V key position directly: looking a character up in the keyboard

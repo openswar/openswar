@@ -8,6 +8,7 @@ mod dictation;
 mod fn_key;
 #[cfg(target_os = "macos")]
 mod macos;
+mod model;
 mod setup;
 
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
@@ -155,18 +156,19 @@ pub fn run() {
             open_create,
             setup::setup_status,
             setup::setup_fix,
+            setup::download_model,
             setup::restart_app
         ])
         .setup(|app| {
             build_tray(app.handle())?;
+            if let Err(e) = dictation::setup(app.handle()) {
+                eprintln!("dictation hotkey unavailable: {e}");
+            }
             if std::env::args().any(|a| a == HIDDEN)
-                && setup::status(app.handle()).is_ready()
+                && setup::status().is_ready()
                 && let Some(window) = app.get_webview_window(MAIN)
             {
                 let _ = window.hide();
-            }
-            if let Err(e) = dictation::setup(app.handle()) {
-                eprintln!("dictation hotkey unavailable: {e}");
             }
             Ok(())
         })

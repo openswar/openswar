@@ -275,7 +275,7 @@
     },
     "setup": {
       "title": "Set up dictation",
-      "description": "A few permissions and you can dictate in any app. This page updates by itself.",
+      "description": "Two permissions, then you can dictate in any app.",
       "allow": "Allow",
       "openSettings": "Open settings",
       "done": "Done",
@@ -285,11 +285,7 @@
       },
       "accessibility": {
         "title": "Accessibility",
-        "body": "To paste your words where the cursor is. Turn on OpenSwar in the list."
-      },
-      "inputMonitoring": {
-        "title": "Input Monitoring",
-        "body": "To notice when you hold the Fn key. Turn on OpenSwar in the list."
+        "body": "To notice the Fn key and type your words in other apps. Turn on OpenSwar in the list."
       },
       "fnKey": {
         "title": "Free the Fn key",
@@ -297,12 +293,25 @@
       },
       "model": {
         "title": "Speech model",
-        "body": "The model file is missing. Place it here: {path}"
+        "missing": "Turns speech into text on this computer. One download of {megabytes} MB.",
+        "downloading": "Downloading, {percent}%",
+        "loading": "Loading",
+        "failed": "That did not work: {message}",
+        "download": "Download",
+        "retry": "Try again"
       },
-      "restartHint": "Turned a switch on but it still shows here? Restart OpenSwar. If that does not help, remove OpenSwar from the list with the − button and allow it again.",
+      "issue": {
+        "microphone": "Last try: the microphone could not be opened. Close other apps that use it and try again.",
+        "silent": "Last try: the microphone sent no sound. Check that it is not muted, and which input is selected in Sound settings.",
+        "noWords": "Last try: no words were heard. Hold the key a little longer and speak after the sound.",
+        "paste": "Last try: your words could not be pasted. They are on the clipboard.",
+        "model": "Last try: the speech model was not ready yet. Try again in a moment.",
+        "failed": "Last try: the speech could not be transcribed. Try again."
+      },
+      "restartHint": "Turned the switch on but it still shows here? Restart OpenSwar.",
       "restart": "Restart OpenSwar",
       "readyTitle": "Ready to dictate",
-      "readyBody": "Click in the box, hold <key>Fn</key>, speak after the sound, then let go.",
+      "readyBody": "Click in the box, hold <key>{shortcut}</key>, speak after the sound, then let go.",
       "tryLabel": "Try it here",
       "tryPlaceholder": "Your words appear here"
     }

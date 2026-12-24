@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Hold-to-talk dictation: a global hotkey starts the microphone, releasing it transcribes
-//! on the device and pastes the text at the cursor. All audio work runs on one worker
-//! thread because microphone streams are not `Send` on every platform.
+//! on the device and pastes the text at the cursor. One thread owns the microphone, because
+//! its streams are not `Send` on every platform, and another owns the speech model.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use arboard::Clipboard;
-use swar_dictate_core::{Dictator, Recording};
+use swar_dictate_core::{Dictator, Recording, SAMPLE_RATE, peak};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+
+use crate::model::{self, ModelState};
 
 /// Hold this to dictate.
 pub const HOTKEY: &str = "CmdOrCtrl+Shift+Space";
@@ -25,34 +27,51 @@ fn chirp(_name: &str) {
         .spawn();
 }
 
+/// For the recorder thread.
 enum Command {
     Start,
     Stop,
+}
+
+/// For the transcriber thread.
+enum Job {
+    Load(PathBuf),
+    Type(Vec<f32>),
     /// Free the model, then answer.
     Quit(Sender<()>),
 }
 
 /// Handle used by the hotkey callback to talk to the worker thread.
-pub struct Dictation(Sender<Command>);
+pub struct Dictation {
+    keys: Sender<Command>,
+    jobs: Sender<Job>,
+}
 
-/// Best first. Both are multilingual whisper.cpp models.
-const MODELS: [&str; 2] = ["ggml-large-v3-turbo-q5_0.bin", "ggml-base.bin"];
+/// Why the last dictation typed nothing, shown on the Home page. `None` after a success.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Issue {
+    /// The microphone could not be opened.
+    Microphone,
+    /// The microphone delivered no signal at all.
+    Silent,
+    /// There was sound but no words.
+    NoWords,
+    /// Not allowed to paste; the text is on the clipboard.
+    Paste,
+    /// Dictated before the model was ready.
+    Model,
+    Failed,
+}
 
-/// `SWAR_MODEL` if set, else the best model present in `<app data>/models`.
-pub fn model_path(app: &AppHandle) -> PathBuf {
-    if let Ok(p) = std::env::var("SWAR_MODEL") {
-        return PathBuf::from(p);
-    }
-    let dir = app
-        .path()
-        .app_data_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
-        .join("models");
-    MODELS
-        .iter()
-        .map(|name| dir.join(name))
-        .find(|p| p.exists())
-        .unwrap_or_else(|| dir.join(MODELS[0]))
+static ISSUE: Mutex<Option<Issue>> = Mutex::new(None);
+
+pub fn issue() -> Option<Issue> {
+    *ISSUE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn set_issue(issue: Option<Issue>) {
+    *ISSUE.lock().unwrap_or_else(PoisonError::into_inner) = issue;
 }
 
 static LOG: OnceLock<PathBuf> = OnceLock::new();
@@ -78,105 +97,33 @@ fn open_log(dir: &Path) {
     }
 }
 
-/// No signal at all, which is what macOS delivers when microphone access is denied.
-/// Whisper invents text for silence, so do not send it any.
-fn is_silent(samples: &[f32]) -> bool {
-    samples.iter().all(|s| s.abs() < 0.001)
-}
-
 pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     if let Ok(dir) = app.path().app_log_dir() {
         open_log(&dir);
     }
-    let (tx, rx) = mpsc::channel::<Command>();
-    let model = model_path(app);
+    let (keys, key_events) = mpsc::channel::<Command>();
+    let (jobs, job_queue) = mpsc::channel::<Job>();
+    let recordings = jobs.clone();
     std::thread::Builder::new()
-        .name("dictation".into())
-        .spawn(move || {
-            let dictator = match Dictator::load(&model) {
-                Ok(d) => {
-                    log(&format!("model ready: {}", model.display()));
-                    Some(d)
-                }
-                Err(e) => {
-                    log(&format!(
-                        "dictation disabled: cannot load {}: {e}",
-                        model.display()
-                    ));
-                    None
-                }
-            };
-            let mut recording: Option<Recording> = None;
-            while let Ok(cmd) = rx.recv() {
-                match cmd {
-                    Command::Start if recording.is_none() => match Recording::start() {
-                        Ok(r) => {
-                            chirp("Tink");
-                            recording = Some(r);
-                        }
-                        Err(e) => eprintln!("microphone: {e}"),
-                    },
-                    Command::Start => {}
-                    Command::Quit(done) => {
-                        drop(recording.take());
-                        drop(dictator);
-                        let _ = done.send(());
-                        return;
-                    }
-                    Command::Stop => {
-                        let Some(rec) = recording.take() else {
-                            continue;
-                        };
-                        let samples = rec.finish();
-                        chirp("Pop");
-                        if is_silent(&samples) {
-                            log("no sound recorded: check the microphone permission");
-                            continue;
-                        }
-                        let Some(d) = dictator.as_ref() else { continue };
-                        match d.transcribe(&samples) {
-                            Ok(text) if !text.is_empty() => {
-                                if let Err(e) = paste(&text) {
-                                    log(&format!("paste: {e}"));
-                                }
-                            }
-                            Ok(_) => {}
-                            Err(e) => eprintln!("transcribe: {e}"),
-                        }
-                    }
-                }
-            }
-        })?;
+        .name("recorder".into())
+        .spawn(move || record(&key_events, &recordings))?;
+    std::thread::Builder::new()
+        .name("transcriber".into())
+        .spawn(move || transcribe(&job_queue))?;
+    let path = model::path(app);
+    if path.exists() {
+        jobs.send(Job::Load(path))?;
+    } else {
+        model::set_state(model::missing());
+    }
     #[cfg(target_os = "macos")]
     {
-        let fn_tx = tx.clone();
+        let fn_tx = keys.clone();
         std::thread::Builder::new()
             .name("fn-key".into())
-            .spawn(move || {
-                // Permissions can be granted while we run, so keep trying.
-                // The setup screen asks for them; see setup.rs.
-                if !crate::macos::can_paste(false) {
-                    log("waiting for the Accessibility permission");
-                }
-                if !crate::macos::can_listen() {
-                    log("waiting for the Input Monitoring permission");
-                }
-                loop {
-                    if crate::macos::can_listen() {
-                        log("listening for the Fn key");
-                        let tx = fn_tx.clone();
-                        let result = crate::fn_key::listen(move |down| {
-                            let _ = tx.send(if down { Command::Start } else { Command::Stop });
-                        });
-                        if let Err(e) = result {
-                            log(&e);
-                        }
-                    }
-                    std::thread::sleep(Duration::from_secs(2));
-                }
-            })?;
+            .spawn(move || watch_fn_key(&fn_tx))?;
     }
-    app.manage(Dictation(tx));
+    app.manage(Dictation { keys, jobs });
 
     let shortcut: Shortcut = HOTKEY.parse()?;
     app.global_shortcut()
@@ -186,10 +133,152 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                     ShortcutState::Pressed => Command::Start,
                     ShortcutState::Released => Command::Stop,
                 };
-                let _ = state.0.send(cmd);
+                let _ = state.keys.send(cmd);
             }
         })?;
     Ok(())
+}
+
+/// Downloads the model if it is missing, then loads it.
+pub fn download_model(app: &AppHandle) {
+    let Some(state) = app.try_state::<Dictation>() else {
+        return;
+    };
+    let jobs = state.jobs.clone();
+    let path = model::path(app);
+    model::download(path.clone(), move || {
+        let _ = jobs.send(Job::Load(path));
+    });
+}
+
+/// Permission can be granted, or taken away, while we run, so keep trying.
+#[cfg(target_os = "macos")]
+fn watch_fn_key(tx: &Sender<Command>) {
+    let mut waiting = false;
+    loop {
+        if crate::macos::can_paste(false) {
+            waiting = false;
+            log("listening for the Fn key");
+            let tx = tx.clone();
+            let result = crate::fn_key::listen(move |down| {
+                let _ = tx.send(if down { Command::Start } else { Command::Stop });
+            });
+            if let Err(e) = result {
+                log(&e);
+            }
+        } else if !waiting {
+            waiting = true;
+            log("waiting for the Accessibility permission");
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// Owns the microphone. Separate from transcription so that the next dictation can start
+/// while the last one is still being worked on.
+fn record(keys: &Receiver<Command>, jobs: &Sender<Job>) {
+    let mut recording: Option<Recording> = None;
+    while let Ok(command) = keys.recv() {
+        match command {
+            Command::Start if recording.is_some() => {}
+            Command::Start => match Recording::start() {
+                Ok(r) => {
+                    chirp("Tink");
+                    recording = Some(r);
+                }
+                Err(e) => {
+                    log(&format!("microphone: {e}"));
+                    set_issue(Some(Issue::Microphone));
+                }
+            },
+            Command::Stop => {
+                if let Some(rec) = recording.take() {
+                    let samples = rec.finish();
+                    chirp("Pop");
+                    let _ = jobs.send(Job::Type(samples));
+                }
+            }
+        }
+    }
+}
+
+/// Owns the speech model. Handles recordings in the order they were made.
+fn transcribe(jobs: &Receiver<Job>) {
+    let mut dictator: Option<Dictator> = None;
+    while let Ok(job) = jobs.recv() {
+        match job {
+            Job::Load(path) => {
+                model::set_state(ModelState::Loading);
+                match Dictator::load(&path) {
+                    Ok(d) => {
+                        // The first run prepares the GPU and is slow; do it before the user waits.
+                        let _ = d.transcribe(&warm_up_noise());
+                        dictator = Some(d);
+                        model::set_state(ModelState::Ready);
+                        log("model ready");
+                    }
+                    Err(e) => {
+                        log(&format!("cannot load {}: {e}", path.display()));
+                        model::set_state(ModelState::Failed {
+                            message: e.to_string(),
+                        });
+                    }
+                }
+            }
+            Job::Type(samples) => {
+                let started = std::time::Instant::now();
+                let issue = finish(dictator.as_ref(), &samples).err();
+                // Levels only, never words: enough to tell a muted microphone from a bug.
+                log(&format!(
+                    "recorded {:.1}s, peak {:.5}: {} after {:.1}s",
+                    samples.len() as f32 / SAMPLE_RATE as f32,
+                    peak(&samples),
+                    issue.map_or("typed".into(), |i| format!("{i:?}")),
+                    started.elapsed().as_secs_f32(),
+                ));
+                set_issue(issue);
+            }
+            Job::Quit(done) => {
+                drop(dictator);
+                let _ = done.send(());
+                return;
+            }
+        }
+    }
+}
+
+/// One second of quiet noise: digital silence would be skipped without running the model.
+fn warm_up_noise() -> Vec<f32> {
+    let mut seed = 1u32;
+    (0..SAMPLE_RATE)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 16) as f32 / 65_536.0 * 0.0002 - 0.0001
+        })
+        .collect()
+}
+
+/// Transcribes and pastes one recording.
+fn finish(dictator: Option<&Dictator>, samples: &[f32]) -> Result<(), Issue> {
+    let dictator = dictator.ok_or(Issue::Model)?;
+    // A quick tap of the key, for example to press Fn with an arrow.
+    if samples.len() < SAMPLE_RATE as usize / 4 {
+        return Err(Issue::NoWords);
+    }
+    if peak(samples) == 0.0 {
+        return Err(Issue::Silent);
+    }
+    let text = dictator.transcribe(samples).map_err(|e| {
+        log(&format!("transcribe: {e}"));
+        Issue::Failed
+    })?;
+    if text.is_empty() {
+        return Err(Issue::NoWords);
+    }
+    paste(&text).map_err(|e| {
+        log(&format!("paste: {e}"));
+        Issue::Paste
+    })
 }
 
 /// Frees the speech model before the process exits. whisper.cpp aborts in its exit handlers
@@ -199,7 +288,7 @@ pub fn shutdown(app: &AppHandle) {
         return;
     };
     let (done, finished) = mpsc::channel();
-    if state.0.send(Command::Quit(done)).is_ok()
+    if state.jobs.send(Job::Quit(done)).is_ok()
         && finished.recv_timeout(Duration::from_secs(10)).is_err()
     {
         log("the speech model was not released before exit");
@@ -239,16 +328,4 @@ fn press_paste() -> Result<(), Box<dyn std::error::Error>> {
     keys.key(Key::Control, Direction::Release)?;
     pressed?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::is_silent;
-
-    #[test]
-    fn silence_is_skipped_but_quiet_speech_is_not() {
-        assert!(is_silent(&[]));
-        assert!(is_silent(&[0.0; 100]));
-        assert!(!is_silent(&[0.0, 0.01, 0.0]));
-    }
 }
