@@ -272,6 +272,39 @@
         "emptyTitle": "Need a hand?",
         "emptyBody": "Check microphone and accessibility permissions first, then the documentation."
       }
+    },
+    "setup": {
+      "title": "Set up dictation",
+      "description": "A few permissions and you can dictate in any app. This page updates by itself.",
+      "allow": "Allow",
+      "openSettings": "Open settings",
+      "done": "Done",
+      "microphone": {
+        "title": "Microphone",
+        "body": "To hear you while you hold the key. Audio stays on this computer."
+      },
+      "accessibility": {
+        "title": "Accessibility",
+        "body": "To paste your words where the cursor is. Turn on OpenSwar in the list."
+      },
+      "inputMonitoring": {
+        "title": "Input Monitoring",
+        "body": "To notice when you hold the Fn key. Turn on OpenSwar in the list."
+      },
+      "fnKey": {
+        "title": "Free the Fn key",
+        "body": "Set “Press 🌐 key to” to “Do Nothing”, so the emoji picker stays closed. Recommended."
+      },
+      "model": {
+        "title": "Speech model",
+        "body": "The model file is missing. Place it here: {path}"
+      },
+      "restartHint": "Turned a switch on but it still shows here? Restart OpenSwar. If that does not help, remove OpenSwar from the list with the − button and allow it again.",
+      "restart": "Restart OpenSwar",
+      "readyTitle": "Ready to dictate",
+      "readyBody": "Click in the box, hold <key>Fn</key>, speak after the sound, then let go.",
+      "tryLabel": "Try it here",
+      "tryPlaceholder": "Your words appear here"
     }
   },
   "desktopSettings": {

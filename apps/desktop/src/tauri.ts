@@ -13,3 +13,24 @@ export async function openCreate(url: string): Promise<void> {
   if (inTauri) await invoke("open_create", { url });
   else window.open(url, "_blank");
 }
+
+export type SetupStep = "microphone" | "accessibility" | "inputMonitoring" | "fnKey";
+
+export type SetupStatus = Record<SetupStep, boolean> & {
+  needsPermissions: boolean;
+  model: boolean;
+  modelPath: string;
+};
+
+/** Null in a plain browser, where there is nothing to set up. */
+export async function setupStatus(): Promise<SetupStatus | null> {
+  return inTauri ? await invoke<SetupStatus>("setup_status") : null;
+}
+
+export async function setupFix(step: SetupStep): Promise<void> {
+  if (inTauri) await invoke("setup_fix", { step });
+}
+
+export async function restartApp(): Promise<void> {
+  if (inTauri) await invoke("restart_app");
+}

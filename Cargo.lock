@@ -4450,9 +4450,14 @@ name = "swar-desktop"
 version = "0.0.0"
 dependencies = [
  "arboard",
+ "block2",
  "core-foundation",
+ "core-foundation-sys",
  "core-graphics",
  "enigo",
+ "objc2",
+ "objc2-foundation",
+ "serde",
  "swar-dictate-core",
  "tauri",
  "tauri-build",

@@ -8,6 +8,7 @@ mod dictation;
 mod fn_key;
 #[cfg(target_os = "macos")]
 mod macos;
+mod setup;
 
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -149,10 +150,17 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main(app)
         }))
-        .invoke_handler(tauri::generate_handler![open_settings, open_create])
+        .invoke_handler(tauri::generate_handler![
+            open_settings,
+            open_create,
+            setup::setup_status,
+            setup::setup_fix,
+            setup::restart_app
+        ])
         .setup(|app| {
             build_tray(app.handle())?;
             if std::env::args().any(|a| a == HIDDEN)
+                && setup::status(app.handle()).is_ready()
                 && let Some(window) = app.get_webview_window(MAIN)
             {
                 let _ = window.hide();

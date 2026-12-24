@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { useTranslations } from "use-intl";
+import { isReady, Setup, useSetupStatus } from "./setup";
 import { openCreate, openSettings } from "./tauri";
 
 type HubPage =
@@ -60,6 +61,8 @@ export function Hub() {
   const t = useTranslations("hub");
   const common = useTranslations("common");
   const [page, setPage] = useState<HubPage>("home");
+  const setup = useSetupStatus();
+  const settingUp = page === "home" && setup !== null && !isReady(setup);
   const current = PAGES.find((p) => p.key === page) ?? PAGES[0];
   const Icon = current?.key === "home" ? MicIcon : (current?.icon ?? MicIcon);
 
@@ -102,19 +105,26 @@ export function Hub() {
       }
     >
       <Page>
-        <PageHeader title={t(`pages.${page}.title`)} description={t(`pages.${page}.description`)} />
-        <EmptyState
-          icon={Icon}
-          title={t(`pages.${page}.emptyTitle`)}
-          description={
-            page === "home"
-              ? t.rich("pages.home.emptyBody", {
-                  shortcut: PUSH_TO_TALK,
-                  key: (chunks) => <Kbd>{chunks}</Kbd>,
-                })
-              : t(`pages.${page}.emptyBody`)
-          }
+        <PageHeader
+          title={settingUp ? t("setup.title") : t(`pages.${page}.title`)}
+          description={settingUp ? t("setup.description") : t(`pages.${page}.description`)}
         />
+        {page === "home" && setup ? (
+          <Setup status={setup} />
+        ) : (
+          <EmptyState
+            icon={Icon}
+            title={t(`pages.${page}.emptyTitle`)}
+            description={
+              page === "home"
+                ? t.rich("pages.home.emptyBody", {
+                    shortcut: PUSH_TO_TALK,
+                    key: (chunks) => <Kbd>{chunks}</Kbd>,
+                  })
+                : t(`pages.${page}.emptyBody`)
+            }
+          />
+        )}
       </Page>
     </AppShell>
   );

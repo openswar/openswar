@@ -39,7 +39,7 @@ pub struct Dictation(Sender<Command>);
 const MODELS: [&str; 2] = ["ggml-large-v3-turbo-q5_0.bin", "ggml-base.bin"];
 
 /// `SWAR_MODEL` if set, else the best model present in `<app data>/models`.
-fn model_path(app: &AppHandle) -> PathBuf {
+pub fn model_path(app: &AppHandle) -> PathBuf {
     if let Ok(p) = std::env::var("SWAR_MODEL") {
         return PathBuf::from(p);
     }
@@ -154,10 +154,11 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             .name("fn-key".into())
             .spawn(move || {
                 // Permissions can be granted while we run, so keep trying.
-                if !crate::macos::can_paste(true) {
+                // The setup screen asks for them; see setup.rs.
+                if !crate::macos::can_paste(false) {
                     log("waiting for the Accessibility permission");
                 }
-                if !crate::macos::request_listen() {
+                if !crate::macos::can_listen() {
                     log("waiting for the Input Monitoring permission");
                 }
                 loop {

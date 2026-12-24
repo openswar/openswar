@@ -53,3 +53,67 @@ pub fn press_paste() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[link(name = "AVFoundation", kind = "framework")]
+unsafe extern "C" {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Microphone {
+    NotAsked,
+    Denied,
+    Granted,
+}
+
+/// `AVMediaTypeAudio`.
+fn audio_media_type() -> objc2::rc::Retained<objc2_foundation::NSString> {
+    objc2_foundation::NSString::from_str("soun")
+}
+
+pub fn microphone() -> Microphone {
+    let media = audio_media_type();
+    // SAFETY: AVCaptureDevice is linked above; the selector takes an NSString and returns
+    // an NSInteger enum.
+    let status: isize = unsafe {
+        objc2::msg_send![objc2::class!(AVCaptureDevice), authorizationStatusForMediaType: &*media]
+    };
+    match status {
+        3 => Microphone::Granted,
+        0 => Microphone::NotAsked,
+        _ => Microphone::Denied,
+    }
+}
+
+/// Shows the microphone dialog. Only works while the status is [`Microphone::NotAsked`].
+pub fn request_microphone() {
+    let media = audio_media_type();
+    let done = block2::RcBlock::new(|_granted: objc2::runtime::Bool| {});
+    // SAFETY: the selector takes an NSString and a `void (^)(BOOL)` block, which it copies.
+    unsafe {
+        let _: () = objc2::msg_send![
+            objc2::class!(AVCaptureDevice),
+            requestAccessForMediaType: &*media,
+            completionHandler: &*done
+        ];
+    }
+}
+
+/// Whether "Press Globe key to" is set to "Do Nothing", so Fn is free for dictation.
+pub fn fn_key_is_free() -> bool {
+    use core_foundation::base::CFType;
+    use core_foundation::number::CFNumber;
+    use core_foundation_sys::preferences::{
+        CFPreferencesAppSynchronize, CFPreferencesCopyAppValue,
+    };
+    let key = CFString::from_static_string("AppleFnUsageType");
+    let app = CFString::from_static_string("com.apple.HIToolbox");
+    // SAFETY: valid strings; the copied value is owned by us and may be null.
+    let value = unsafe {
+        CFPreferencesAppSynchronize(app.as_concrete_TypeRef());
+        let raw = CFPreferencesCopyAppValue(key.as_concrete_TypeRef(), app.as_concrete_TypeRef());
+        if raw.is_null() {
+            return false;
+        }
+        CFType::wrap_under_create_rule(raw)
+    };
+    value.downcast::<CFNumber>().and_then(|n| n.to_i32()) == Some(0)
+}

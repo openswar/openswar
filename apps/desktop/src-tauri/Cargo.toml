@@ -17,6 +17,7 @@ tauri-build = { version = "2.8", features = [] }
 
 [dependencies]
 arboard = "3.7.0"
+serde = { workspace = true, features = ["derive"] }
 swar-dictate-core = { path = "../../../crates/dictate-core" }
 tauri = { version = "2.13", features = ["tray-icon"] }
 tauri-plugin-autostart = "2.7.0"
@@ -24,8 +25,12 @@ tauri-plugin-global-shortcut = "2.4.1"
 tauri-plugin-single-instance = "2.5"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
 core-foundation = "0.10.1"
+core-foundation-sys = "0.8.7"
 core-graphics = "0.25.0"
+objc2 = "0.6.5"
+objc2-foundation = "0.3.2"
 swar-dictate-core = { path = "../../../crates/dictate-core", features = ["metal"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
