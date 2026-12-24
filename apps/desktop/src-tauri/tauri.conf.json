@@ -31,6 +31,10 @@
     "category": "Productivity",
     "shortDescription": "Open-source voice AI and dictation",
     "license": "AGPL-3.0-or-later",
+    "macOS": {
+      "signingIdentity": "-",
+      "entitlements": "Entitlements.plist"
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

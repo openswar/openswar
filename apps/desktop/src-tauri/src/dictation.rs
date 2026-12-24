@@ -3,12 +3,13 @@
 //! on the device and pastes the text at the cursor. All audio work runs on one worker
 //! thread because microphone streams are not `Send` on every platform.
 
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::mpsc::{self, Sender};
 use std::time::Duration;
 
 use arboard::Clipboard;
-use enigo::{Direction, Enigo, Key, Keyboard, Settings};
 use swar_dictate_core::{Dictator, Recording};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
@@ -32,28 +33,74 @@ enum Command {
 /// Handle used by the hotkey callback to talk to the worker thread.
 pub struct Dictation(Sender<Command>);
 
-/// Where the Whisper model lives: `SWAR_MODEL` if set, else `<app data>/models/ggml-base.bin`.
+/// Best first. Both are multilingual whisper.cpp models.
+const MODELS: [&str; 2] = ["ggml-large-v3-turbo-q5_0.bin", "ggml-base.bin"];
+
+/// `SWAR_MODEL` if set, else the best model present in `<app data>/models`.
 fn model_path(app: &AppHandle) -> PathBuf {
     if let Ok(p) = std::env::var("SWAR_MODEL") {
         return PathBuf::from(p);
     }
-    app.path()
+    let dir = app
+        .path()
         .app_data_dir()
         .unwrap_or_else(|_| PathBuf::from("."))
-        .join("models")
-        .join("ggml-base.bin")
+        .join("models");
+    MODELS
+        .iter()
+        .map(|name| dir.join(name))
+        .find(|p| p.exists())
+        .unwrap_or_else(|| dir.join(MODELS[0]))
+}
+
+static LOG: OnceLock<PathBuf> = OnceLock::new();
+
+/// Apps opened from Finder have no terminal, so problems also go to a small log file that
+/// is reset at each start. Never log what the user said.
+fn log(message: &str) {
+    eprintln!("{message}");
+    if let Some(path) = LOG.get()
+        && let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+    {
+        let _ = writeln!(file, "{message}");
+    }
+}
+
+fn open_log(dir: &Path) {
+    let path = dir.join("dictation.log");
+    if std::fs::create_dir_all(dir).is_ok() && std::fs::write(&path, "").is_ok() {
+        let _ = LOG.set(path);
+    }
+}
+
+/// No signal at all, which is what macOS delivers when microphone access is denied.
+/// Whisper invents text for silence, so do not send it any.
+fn is_silent(samples: &[f32]) -> bool {
+    samples.iter().all(|s| s.abs() < 0.001)
 }
 
 pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+    if let Ok(dir) = app.path().app_log_dir() {
+        open_log(&dir);
+    }
     let (tx, rx) = mpsc::channel::<Command>();
     let model = model_path(app);
     std::thread::Builder::new()
         .name("dictation".into())
         .spawn(move || {
             let dictator = match Dictator::load(&model) {
-                Ok(d) => Some(d),
+                Ok(d) => {
+                    log(&format!("model ready: {}", model.display()));
+                    Some(d)
+                }
                 Err(e) => {
-                    eprintln!("dictation disabled: cannot load {}: {e}", model.display());
+                    log(&format!(
+                        "dictation disabled: cannot load {}: {e}",
+                        model.display()
+                    ));
                     None
                 }
             };
@@ -74,11 +121,15 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                         };
                         let samples = rec.finish();
                         chirp("Pop");
+                        if is_silent(&samples) {
+                            log("no sound recorded: check the microphone permission");
+                            continue;
+                        }
                         let Some(d) = dictator.as_ref() else { continue };
                         match d.transcribe(&samples) {
                             Ok(text) if !text.is_empty() => {
                                 if let Err(e) = paste(&text) {
-                                    eprintln!("paste: {e}");
+                                    log(&format!("paste: {e}"));
                                 }
                             }
                             Ok(_) => {}
@@ -94,11 +145,23 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         std::thread::Builder::new()
             .name("fn-key".into())
             .spawn(move || {
-                let result = crate::fn_key::listen(move |down| {
-                    let _ = fn_tx.send(if down { Command::Start } else { Command::Stop });
-                });
-                if let Err(e) = result {
-                    eprintln!("{e}");
+                // Permissions can be granted while we run, so keep trying.
+                crate::macos::can_paste(true);
+                if !crate::macos::request_listen() {
+                    log("waiting for the Input Monitoring permission");
+                }
+                loop {
+                    if crate::macos::can_listen() {
+                        log("listening for the Fn key");
+                        let tx = fn_tx.clone();
+                        let result = crate::fn_key::listen(move |down| {
+                            let _ = tx.send(if down { Command::Start } else { Command::Stop });
+                        });
+                        if let Err(e) = result {
+                            log(&e);
+                        }
+                    }
+                    std::thread::sleep(Duration::from_secs(2));
                 }
             })?;
     }
@@ -123,16 +186,12 @@ fn paste(text: &str) -> Result<(), Box<dyn std::error::Error>> {
     let mut clipboard = Clipboard::new()?;
     let previous = clipboard.get_text().ok();
     clipboard.set_text(text)?;
-    std::thread::sleep(Duration::from_millis(60));
-
-    let mut keys = Enigo::new(&Settings::default())?;
     #[cfg(target_os = "macos")]
-    let modifier = Key::Meta;
-    #[cfg(not(target_os = "macos"))]
-    let modifier = Key::Control;
-    keys.key(modifier, Direction::Press)?;
-    keys.key(Key::Unicode('v'), Direction::Click)?;
-    keys.key(modifier, Direction::Release)?;
+    if !crate::macos::can_paste(false) {
+        return Err("Accessibility permission is missing; the text is on the clipboard".into());
+    }
+    std::thread::sleep(Duration::from_millis(60));
+    press_paste()?;
 
     // Give the target app time to read the clipboard before putting the old text back.
     std::thread::sleep(Duration::from_millis(400));
@@ -140,4 +199,31 @@ fn paste(text: &str) -> Result<(), Box<dyn std::error::Error>> {
         let _ = clipboard.set_text(previous);
     }
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+use crate::macos::press_paste;
+
+#[cfg(not(target_os = "macos"))]
+fn press_paste() -> Result<(), Box<dyn std::error::Error>> {
+    use enigo::{Direction, Enigo, Key, Keyboard, Settings};
+    let mut keys = Enigo::new(&Settings::default())?;
+    keys.key(Key::Control, Direction::Press)?;
+    let pressed = keys.key(Key::Unicode('v'), Direction::Click);
+    // Always let go of Ctrl, even if the V press failed.
+    keys.key(Key::Control, Direction::Release)?;
+    pressed?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_silent;
+
+    #[test]
+    fn silence_is_skipped_but_quiet_speech_is_not() {
+        assert!(is_silent(&[]));
+        assert!(is_silent(&[0.0; 100]));
+        assert!(!is_silent(&[0.0, 0.01, 0.0]));
+    }
 }

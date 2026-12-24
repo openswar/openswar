@@ -6,13 +6,18 @@
 mod dictation;
 #[cfg(target_os = "macos")]
 mod fn_key;
+#[cfg(target_os = "macos")]
+mod macos;
 
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
 const MAIN: &str = "main";
 const SETTINGS: &str = "settings";
+/// Passed when started at login: stay in the tray instead of opening the window.
+const HIDDEN: &str = "--hidden";
 
 fn show_main(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(MAIN) {
@@ -71,12 +76,22 @@ fn open_in_browser(url: &str) -> std::io::Result<()> {
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Open OpenSwar", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "Settings…", true, Some("CmdOrCtrl+,"))?;
+    let autostart = app.autolaunch().is_enabled().unwrap_or(false);
+    let login = CheckMenuItem::with_id(
+        app,
+        "login",
+        "Start at Login",
+        true,
+        autostart,
+        None::<&str>,
+    )?;
     let quit = MenuItem::with_id(app, "quit", "Quit OpenSwar", true, Some("CmdOrCtrl+Q"))?;
     let menu = Menu::with_items(
         app,
         &[
             &open,
             &settings,
+            &login,
             &PredefinedMenuItem::separator(app)?,
             &quit,
         ],
@@ -86,10 +101,22 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .tooltip("OpenSwar")
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id.as_ref() {
+        .on_menu_event(move |app, event| match event.id.as_ref() {
             "open" => show_main(app),
             "settings" => {
                 let _ = show_settings(app);
+            }
+            "login" => {
+                let auto = app.autolaunch();
+                let result = if auto.is_enabled().unwrap_or(false) {
+                    auto.disable()
+                } else {
+                    auto.enable()
+                };
+                if let Err(e) = result {
+                    eprintln!("start at login: {e}");
+                }
+                let _ = login.set_checked(auto.is_enabled().unwrap_or(false));
             }
             "quit" => app.exit(0),
             _ => {}
@@ -114,6 +141,10 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 pub fn run() {
     tauri::Builder::default()
         // A second launch focuses the running instance instead of starting another.
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            Some(vec![HIDDEN]),
+        ))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main(app)
@@ -121,6 +152,11 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![open_settings, open_create])
         .setup(|app| {
             build_tray(app.handle())?;
+            if std::env::args().any(|a| a == HIDDEN)
+                && let Some(window) = app.get_webview_window(MAIN)
+            {
+                let _ = window.hide();
+            }
             if let Err(e) = dictation::setup(app.handle()) {
                 eprintln!("dictation hotkey unavailable: {e}");
             }
