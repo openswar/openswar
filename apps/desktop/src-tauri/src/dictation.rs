@@ -246,7 +246,7 @@ fn transcribe(app: &AppHandle, jobs: &Receiver<Job>) {
             Job::Load(path) => {
                 model::set_state(ModelState::Loading);
                 match Dictator::load(&path) {
-                    Ok(d) => {
+                    Ok(mut d) => {
                         // The first run prepares the GPU and is slow; do it before the user waits.
                         let _ = d.transcribe(&warm_up_noise(), None);
                         dictator = Some(d);
@@ -264,7 +264,7 @@ fn transcribe(app: &AppHandle, jobs: &Receiver<Job>) {
             }
             Job::Type(samples) => {
                 let started = std::time::Instant::now();
-                let result = finish(dictator.as_ref(), &samples);
+                let result = finish(dictator.as_mut(), &samples);
                 let issue = result.err();
                 // Levels and language only, never words: enough to tell a muted microphone
                 // from a bug.
@@ -302,7 +302,7 @@ fn warm_up_noise() -> Vec<f32> {
 }
 
 /// Transcribes and pastes one recording. Returns the language that was spoken.
-fn finish(dictator: Option<&Dictator>, samples: &[f32]) -> Result<Option<&'static str>, Issue> {
+fn finish(dictator: Option<&mut Dictator>, samples: &[f32]) -> Result<Option<&'static str>, Issue> {
     let dictator = dictator.ok_or(Issue::Model)?;
     if peak(samples) == 0.0 {
         return Err(Issue::Silent);

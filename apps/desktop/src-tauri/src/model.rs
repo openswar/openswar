@@ -24,12 +24,13 @@ const MODEL: Model = Model {
     bytes: 574_041_195,
     sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
 };
-/// Smaller, for transcribing on the processor.
+/// Smaller, for transcribing on the processor. The 8-bit format is larger than the 5-bit one
+/// but about 1.5 times as fast there.
 #[cfg(not(target_os = "macos"))]
 const MODEL: Model = Model {
-    file: "ggml-small-q5_1.bin",
-    bytes: 190_085_487,
-    sha256: "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
+    file: "ggml-small-q8_0.bin",
+    bytes: 264_464_607,
+    sha256: "49c8fb02b65e6049d5fa6c04f81f53b867b5ec9540406812c643f177317f779f",
 };
 
 /// whisper.cpp's own model repository (MIT), pinned to one revision.

@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use swar_dictation::{Config, Formatter};
-use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
+use whisper_rs::{
+    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
+};
 
 /// Whisper wants 16 kHz mono f32.
 pub const SAMPLE_RATE: u32 = 16_000;
@@ -206,9 +208,33 @@ pub struct Transcript {
     pub language: Option<&'static str>,
 }
 
+/// How much of Whisper's 30-second window to compute, in its units of 20 ms; 0 is all of it.
+/// Most dictations are far shorter, and on a processor the window is nearly all of the work.
+/// With a GPU the full window is fast enough and slightly more accurate.
+fn audio_window(samples: usize) -> i32 {
+    const FULL: usize = 1500;
+    /// Below this, tests started to repeat or misspell words.
+    const SHORTEST: usize = 512;
+    if cfg!(feature = "metal") {
+        return 0;
+    }
+    let speech = samples / (SAMPLE_RATE as usize / 50);
+    // Speech that fills the window to the end can come back garbled, so leave room.
+    let window = (speech + speech / 4 + 64).max(SHORTEST);
+    if window >= FULL { 0 } else { window as i32 }
+}
+
+/// One thread per physical core, assuming two logical ones each; more only get in the way.
+fn threads() -> i32 {
+    let logical = std::thread::available_parallelism().map_or(4, usize::from);
+    (logical / 2).clamp(logical.min(4), 8) as i32
+}
+
 /// A loaded Whisper model plus the text formatter.
 pub struct Dictator {
-    ctx: WhisperContext,
+    /// Kept between dictations. That saves allocating it, and language detection uses the
+    /// audio window of the previous run, which for a new state would be the slow full one.
+    state: WhisperState,
     formatter: Formatter,
 }
 
@@ -219,22 +245,26 @@ impl Dictator {
             .ok_or_else(|| Error::Model("bad path".into()))?;
         let ctx = WhisperContext::new_with_params(path, WhisperContextParameters::default())
             .map_err(|e| Error::Model(e.to_string()))?;
+        let state = ctx
+            .create_state()
+            .map_err(|e| Error::Model(e.to_string()))?;
         let formatter =
             Formatter::new(Config::default()).map_err(|e| Error::Model(e.to_string()))?;
-        Ok(Self { ctx, formatter })
+        Ok(Self { state, formatter })
     }
 
     /// Transcribes 16 kHz mono samples and applies the deterministic formatter.
     /// `language` is an ISO code, or `None` to detect it.
-    pub fn transcribe(&self, samples: &[f32], language: Option<&str>) -> Result<Transcript, Error> {
+    pub fn transcribe(
+        &mut self,
+        samples: &[f32],
+        language: Option<&str>,
+    ) -> Result<Transcript, Error> {
         // Given digital silence, Whisper answers "Thank you."
         if samples.len() < SAMPLE_RATE as usize / 4 || peak(samples) < 1e-5 {
             return Ok(Transcript::default());
         }
-        let mut state = self
-            .ctx
-            .create_state()
-            .map_err(|e| Error::Transcribe(e.to_string()))?;
+        let state = &mut self.state;
         let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
         params.set_language(language);
         params.set_translate(false);
@@ -243,6 +273,8 @@ impl Dictator {
         params.set_print_special(false);
         params.set_print_timestamps(false);
         params.set_no_context(true);
+        params.set_audio_ctx(audio_window(samples.len()));
+        params.set_n_threads(threads());
         state
             .full(params, &normalize(samples))
             .map_err(|e| Error::Transcribe(e.to_string()))?;
@@ -291,6 +323,16 @@ mod tests {
             convert(16_000, [0.1, -0.2, 0.3].into_iter()),
             [0.1, -0.2, 0.3]
         );
+    }
+
+    #[cfg(not(feature = "metal"))]
+    #[test]
+    fn short_dictations_use_a_short_window() {
+        let window = |seconds: usize| audio_window(seconds * SAMPLE_RATE as usize);
+        assert_eq!(window(2), 512);
+        assert!(window(15) > 15 * 50 && window(15) < 1500);
+        assert_eq!(window(28), 0);
+        assert_eq!(window(90), 0);
     }
 
     #[test]

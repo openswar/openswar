@@ -154,6 +154,10 @@ jobs:
       GGML_NATIVE: "OFF"
       # No separate Visual C++ runtime to install.
       RUSTFLAGS: -C target-feature=+crt-static
+      # The cmake crate drops the optimization flags with Visual Studio, which makes
+      # transcription more than ten times slower. Any release build on Windows needs these.
+      CMAKE_C_FLAGS_RELEASE: /MT /O2 /Ob2 /DNDEBUG
+      CMAKE_CXX_FLAGS_RELEASE: /MT /O2 /Ob2 /DNDEBUG /EHsc
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -186,7 +190,7 @@ jobs:
         shell: pwsh
         run: |
           $rev = Select-String -Path apps/desktop/src-tauri/src/model.rs -Pattern "\b[0-9a-f]{40}\b" | ForEach-Object { $_.Matches[0].Value } | Select-Object -First 1
-          curl.exe -sSfL --retry 3 -o model.bin "https://huggingface.co/ggerganov/whisper.cpp/resolve/$rev/ggml-small-q5_1.bin"
+          curl.exe -sSfL --retry 3 -o model.bin "https://huggingface.co/ggerganov/whisper.cpp/resolve/$rev/ggml-small-q8_0.bin"
           if ($LASTEXITCODE) { throw "model download failed" }
           Add-Type -AssemblyName System.Speech
           $voice = New-Object System.Speech.Synthesis.SpeechSynthesizer
@@ -196,9 +200,10 @@ jobs:
           $voice.Dispose()
           python -c "import array, wave; w = wave.open('speech.wav'); s = array.array('h', w.readframes(w.getnframes())); array.array('f', (x / 32768 for x in s)).tofile(open('speech.f32', 'wb'))"
           cargo build --release -p swar-dictate-core --example transcribe_raw
-          $time = Measure-Command { $script:text = & target/release/examples/transcribe_raw.exe model.bin speech.f32 }
-          "$text ($($time.TotalSeconds) s including loading)"
-          if ($text -notmatch "meeting to Thursday") { throw "wrong transcript" }
+          $text = cmd /c "target\release\examples\transcribe_raw.exe model.bin speech.f32 2>&1" | Select-String "^took|^\["
+          $text
+          if ("$text" -notmatch "meeting to Thursday") { throw "wrong transcript" }
+          if ("$text" -notmatch "took ([\d.]+)s" -or [double]$Matches[1] -gt 10) { throw "too slow" }
       - uses: actions/upload-artifact@v4
         with:
           name: openswar-windows-installer

@@ -9,7 +9,7 @@ fn main() {
     let mut args = env::args().skip(1);
     let model = PathBuf::from(args.next().expect("model path"));
     let secs: u64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(5);
-    let dictator = Dictator::load(&model).expect("load model");
+    let mut dictator = Dictator::load(&model).expect("load model");
     let language = args.next();
     eprintln!("Speak now ({secs}s)...");
     let rec = Recording::start(None).expect("microphone");

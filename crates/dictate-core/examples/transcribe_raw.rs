@@ -15,10 +15,15 @@ fn main() {
         .iter()
         .map(|b| f32::from_le_bytes(*b))
         .collect();
-    let d = Dictator::load(&model).expect("load model");
+    let mut d = Dictator::load(&model).expect("load model");
     let language = args.next();
+    // Like the app: a first run on a second of faint noise prepares everything.
+    let noise: Vec<f32> = (0..16_000).map(|i| (i % 7) as f32 * 1e-5).collect();
+    d.transcribe(&noise, None).expect("warm up");
+    let started = std::time::Instant::now();
     let result = d
         .transcribe(&samples, language.as_deref())
         .expect("transcribe");
+    eprintln!("took {:.1}s", started.elapsed().as_secs_f32());
     println!("[{}] {}", result.language.unwrap_or("?"), result.text);
 }
