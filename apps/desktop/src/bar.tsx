@@ -2,7 +2,7 @@
 // The dictation bar: a pill at the bottom of the screen that opens up while we listen.
 import { useEffect, useState } from "react";
 import { useTranslations } from "use-intl";
-import { type BarPhase, onBarLevel, onBarPhase } from "./tauri";
+import { type BarPhase, dictationKey, onBarLevel, onBarPhase, setupStatus } from "./tauri";
 
 const BARS = 11;
 const SILENCE: number[] = Array(BARS).fill(0);
@@ -11,6 +11,7 @@ const PROBLEM_MS = 4000;
 const SIZE = {
   idle: "h-2 w-10 opacity-70",
   listening: "h-8 w-28",
+  handsFree: "h-8 px-4",
   working: "h-8 w-16",
   problem: "h-8 px-4",
 };
@@ -25,12 +26,18 @@ export function Bar() {
   const t = useTranslations("dictationBar");
   const [state, setState] = useState<BarPhase>({ phase: "idle" });
   const [levels, setLevels] = useState(SILENCE);
+  const [shortcut, setShortcut] = useState("Fn");
+  const handsFree = state.phase === "listening" && state.handsFree;
+
+  useEffect(() => {
+    setupStatus().then((s) => setShortcut(dictationKey(s)), console.error);
+  }, []);
 
   useEffect(
     () =>
       onBarPhase((next) => {
         setState(next);
-        if (next.phase === "listening") setLevels(SILENCE);
+        if (next.phase === "listening" && !next.handsFree) setLevels(SILENCE);
       }),
     [],
   );
@@ -48,11 +55,14 @@ export function Bar() {
     <div className="flex h-full items-end justify-center pb-2">
       <div
         role="status"
-        className={`flex items-center justify-center gap-[3px] overflow-hidden rounded-full border border-white/30 bg-black/90 text-white transition-[width,height,opacity] duration-200 ease-out motion-reduce:transition-none ${SIZE[state.phase]}`}
+        className={`flex items-center justify-center gap-[3px] overflow-hidden rounded-full border border-white/30 bg-black/90 text-white transition-[width,height,opacity] duration-200 ease-out motion-reduce:transition-none ${SIZE[handsFree ? "handsFree" : state.phase]}`}
       >
         {state.phase === "listening" ? (
           <>
             <span className="sr-only">{t("listening")}</span>
+            {handsFree ? (
+              <span aria-hidden className="mr-1.5 size-2 shrink-0 rounded-full bg-red-500" />
+            ) : null}
             {mirrored(levels).map(({ id, level }) => (
               <span
                 key={id}
@@ -61,6 +71,11 @@ export function Bar() {
                 style={{ height: `${3 + level * 17}px` }}
               />
             ))}
+            {handsFree ? (
+              <span className="ml-1.5 whitespace-nowrap text-xs font-medium">
+                {t("handsFree", { shortcut })}
+              </span>
+            ) : null}
           </>
         ) : null}
         {state.phase === "working" ? (

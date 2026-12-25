@@ -1,27 +1,28 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Hold-to-talk dictation: a global hotkey starts the microphone, releasing it transcribes
-//! on the device and pastes the text at the cursor. One thread owns the microphone, because
+//! Dictation: a global hotkey starts the microphone, releasing it (or, hands-free, pressing
+//! it again) transcribes on the device and pastes the text at the cursor. One thread owns the microphone, because
 //! its streams are not `Send` on every platform, and another owns the speech model.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Mutex, OnceLock, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arboard::Clipboard;
-use swar_dictate_core::{Dictator, Recording, SAMPLE_RATE, peak};
+use swar_dictate_core::{Dictator, MAX_SECONDS, Recording, SAMPLE_RATE, peak};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 use crate::bar;
+use crate::gesture::{Action, Gesture};
 use crate::model::{self, ModelState};
 use crate::settings;
 
 /// How often the bar shows a new microphone level.
 const METER_INTERVAL: Duration = Duration::from_millis(50);
 
-/// Hold this to dictate.
+/// Hold this to dictate, or tap it twice.
 pub const HOTKEY: &str = "CmdOrCtrl+Shift+Space";
 
 /// A short system sound so you know the microphone is live and when text is on its way.
@@ -37,10 +38,20 @@ fn chirp(_name: &str) {
     }
 }
 
-/// For the recorder thread.
-enum Command {
-    Start,
-    Stop,
+/// The dictation key went down or came up, for the recorder thread.
+struct KeyEvent {
+    down: bool,
+    /// The recorder can be busy opening the microphone, so it needs to know when this was.
+    at: Instant,
+}
+
+impl KeyEvent {
+    fn now(down: bool) -> Self {
+        Self {
+            down,
+            at: Instant::now(),
+        }
+    }
 }
 
 /// For the transcriber thread.
@@ -53,7 +64,7 @@ enum Job {
 
 /// Handle used by the hotkey callback to talk to the worker thread.
 pub struct Dictation {
-    keys: Sender<Command>,
+    keys: Sender<KeyEvent>,
     jobs: Sender<Job>,
 }
 
@@ -111,7 +122,7 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     if let Ok(dir) = app.path().app_log_dir() {
         open_log(&dir);
     }
-    let (keys, key_events) = mpsc::channel::<Command>();
+    let (keys, key_events) = mpsc::channel::<KeyEvent>();
     let (jobs, job_queue) = mpsc::channel::<Job>();
     let recordings = jobs.clone();
     let (recorder_app, transcriber_app) = (app.clone(), app.clone());
@@ -140,11 +151,8 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     app.global_shortcut()
         .on_shortcut(shortcut, |app, _, event| {
             if let Some(state) = app.try_state::<Dictation>() {
-                let cmd = match event.state() {
-                    ShortcutState::Pressed => Command::Start,
-                    ShortcutState::Released => Command::Stop,
-                };
-                let _ = state.keys.send(cmd);
+                let down = event.state() == ShortcutState::Pressed;
+                let _ = state.keys.send(KeyEvent::now(down));
             }
         })?;
     Ok(())
@@ -164,7 +172,7 @@ pub fn download_model(app: &AppHandle) {
 
 /// Permission can be granted, or taken away, while we run, so keep trying.
 #[cfg(target_os = "macos")]
-fn watch_fn_key(tx: &Sender<Command>) {
+fn watch_fn_key(tx: &Sender<KeyEvent>) {
     let mut waiting = false;
     loop {
         if crate::macos::can_paste(false) {
@@ -172,7 +180,7 @@ fn watch_fn_key(tx: &Sender<Command>) {
             log("listening for the Fn key");
             let tx = tx.clone();
             let result = crate::fn_key::listen(move |down| {
-                let _ = tx.send(if down { Command::Start } else { Command::Stop });
+                let _ = tx.send(KeyEvent::now(down));
             });
             if let Err(e) = result {
                 log(&e);
@@ -187,52 +195,68 @@ fn watch_fn_key(tx: &Sender<Command>) {
 
 /// Owns the microphone. Separate from transcription so that the next dictation can start
 /// while the last one is still being worked on.
-fn record(app: &AppHandle, keys: &Receiver<Command>, jobs: &Sender<Job>) {
+fn record(app: &AppHandle, keys: &Receiver<KeyEvent>, jobs: &Sender<Job>) {
     let mut meter = bar::Meter::default();
+    let mut gesture = Gesture::new(Duration::from_secs(MAX_SECONDS.into()));
     let mut recording: Option<Recording> = None;
     loop {
-        let command = match &recording {
+        let event = match &recording {
             // Keep the bar moving while we listen.
             Some(active) => match keys.recv_timeout(METER_INTERVAL) {
+                Ok(event) => Some(event),
                 Err(RecvTimeoutError::Timeout) => {
                     bar::level(app, meter.read(active.level()));
-                    continue;
+                    None
                 }
-                other => other.ok(),
+                Err(RecvTimeoutError::Disconnected) => return,
             },
-            None => keys.recv().ok(),
+            None => match keys.recv() {
+                Ok(event) => Some(event),
+                Err(_) => return,
+            },
         };
-        match command {
-            None => return,
-            Some(Command::Start) if recording.is_some() => {}
-            Some(Command::Start) => {
-                match Recording::start(settings::current().microphone.as_deref()) {
-                    Ok(r) => {
-                        chirp("Tink");
-                        bar::listening(app);
-                        recording = Some(r);
-                    }
-                    Err(e) => {
-                        log(&format!("microphone: {e}"));
-                        set_issue(Some(Issue::Microphone));
-                        bar::problem(app, Issue::Microphone);
+        let now = event.as_ref().map_or_else(Instant::now, |e| e.at);
+        // A key can come after the time for a double tap ran out, and then counts anew.
+        let expired = gesture.tick(now);
+        let pressed = event.and_then(|e| gesture.key(e.down, e.at));
+        for action in expired.into_iter().chain(pressed) {
+            match action {
+                Action::Start => {
+                    match Recording::start(settings::current().microphone.as_deref()) {
+                        Ok(r) => {
+                            chirp("Tink");
+                            bar::listening(app, false);
+                            recording = Some(r);
+                        }
+                        Err(e) => {
+                            log(&format!("microphone: {e}"));
+                            gesture.reset();
+                            set_issue(Some(Issue::Microphone));
+                            bar::problem(app, Issue::Microphone);
+                        }
                     }
                 }
-            }
-            Some(Command::Stop) => {
-                let Some(rec) = recording.take() else {
-                    continue;
-                };
-                let samples = rec.finish();
-                chirp("Pop");
-                // A quick tap of the key, for example to press Fn with an arrow.
-                if samples.len() < SAMPLE_RATE as usize / 4 {
-                    set_issue(Some(Issue::NoWords));
-                    bar::cancelled(app);
-                    continue;
+                Action::HandsFree => {
+                    log("hands-free");
+                    chirp("Tink");
+                    bar::listening(app, true);
                 }
-                bar::working(app);
-                let _ = jobs.send(Job::Type(samples));
+                Action::Finish | Action::Cancel => {
+                    let Some(rec) = recording.take() else {
+                        continue;
+                    };
+                    let samples = rec.finish();
+                    chirp("Pop");
+                    // A tap of the key, for example to press Fn with an arrow, or a microphone
+                    // that took nearly the whole press to open.
+                    if action == Action::Cancel || samples.len() < SAMPLE_RATE as usize / 4 {
+                        set_issue(Some(Issue::NoWords));
+                        bar::cancelled(app);
+                    } else {
+                        bar::working(app);
+                        let _ = jobs.send(Job::Type(samples));
+                    }
+                }
             }
         }
     }

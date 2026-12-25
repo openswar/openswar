@@ -32,6 +32,11 @@ export type SetupStatus = Record<SetupStep, boolean> & {
   lastIssue: Issue | null;
 };
 
+/** The key to dictate with. `status` is null in a plain browser. */
+export function dictationKey(status: SetupStatus | null): string {
+  return !status || status.needsPermissions ? "Fn" : "Ctrl+Shift+Space";
+}
+
 /** Null in a plain browser, where there is nothing to set up. */
 export async function setupStatus(): Promise<SetupStatus | null> {
   return inTauri ? await invoke<SetupStatus>("setup_status") : null;
@@ -72,7 +77,8 @@ export async function listMicrophones(): Promise<string[]> {
 }
 
 export type BarPhase =
-  | { phase: "idle" | "listening" | "working" }
+  | { phase: "idle" | "working" }
+  | { phase: "listening"; handsFree: boolean }
   | { phase: "problem"; issue: Issue };
 
 /** In a plain browser, `window.dispatchEvent(new CustomEvent(name, { detail }))` stands in. */

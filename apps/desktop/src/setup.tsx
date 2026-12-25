@@ -5,6 +5,7 @@ import { CircleCheckIcon, CircleIcon } from "lucide-react";
 import { type ReactNode, useEffect, useId, useState } from "react";
 import { useTranslations } from "use-intl";
 import {
+  dictationKey,
   downloadModel,
   type ModelState,
   restartApp,
@@ -110,7 +111,7 @@ export function Setup({ status }: { status: SetupStatus }) {
         <h2 className="text-lg font-semibold">{t("readyTitle")}</h2>
         <p className="text-fg-muted">
           {t.rich("readyBody", {
-            shortcut: status.needsPermissions ? "Fn" : "Ctrl+Shift+Space",
+            shortcut: dictationKey(status),
             key: (chunks) => <Kbd>{chunks}</Kbd>,
           })}
         </p>

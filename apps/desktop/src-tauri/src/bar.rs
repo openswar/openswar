@@ -18,10 +18,14 @@ const WIDTH: f64 = 320.0;
 const HEIGHT: f64 = 56.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
-#[serde(tag = "phase", rename_all = "camelCase")]
+#[serde(
+    tag = "phase",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 enum Phase {
     Idle,
-    Listening,
+    Listening { hands_free: bool },
     Working,
     Problem { issue: Issue },
 }
@@ -30,6 +34,8 @@ enum Phase {
 #[derive(Debug, Default)]
 struct Activity {
     recording: bool,
+    /// Recording goes on without the key.
+    hands_free: bool,
     transcribing: u32,
 }
 
@@ -37,6 +43,7 @@ impl Activity {
     const fn new() -> Self {
         Self {
             recording: false,
+            hands_free: false,
             transcribing: 0,
         }
     }
@@ -44,7 +51,9 @@ impl Activity {
     /// Listening matters most, then work in progress, then how the last one ended.
     fn phase(&self, issue: Option<Issue>) -> Phase {
         match issue {
-            _ if self.recording => Phase::Listening,
+            _ if self.recording => Phase::Listening {
+                hands_free: self.hands_free,
+            },
             _ if self.transcribing > 0 => Phase::Working,
             Some(issue) => Phase::Problem { issue },
             None => Phase::Idle,
@@ -61,11 +70,15 @@ fn change(app: &AppHandle, issue: Option<Issue>, apply: impl FnOnce(&mut Activit
     let _ = app.emit_to(BAR, "bar:phase", activity.phase(issue));
 }
 
-pub fn listening(app: &AppHandle) {
+/// Also called again when a recording becomes hands-free.
+pub fn listening(app: &AppHandle, hands_free: bool) {
     if let Some(window) = app.get_webview_window(BAR) {
         place(&window);
     }
-    change(app, None, |a| a.recording = true);
+    change(app, None, |a| {
+        a.recording = true;
+        a.hands_free = hands_free;
+    });
 }
 
 /// The key was released too soon for a dictation.
@@ -195,10 +208,12 @@ mod tests {
     fn a_new_dictation_wins_over_one_being_transcribed() {
         let mut activity = Activity {
             recording: true,
+            hands_free: false,
             transcribing: 1,
         };
-        assert_eq!(activity.phase(None), Phase::Listening);
-        assert_eq!(activity.phase(Some(Issue::NoWords)), Phase::Listening);
+        let listening = Phase::Listening { hands_free: false };
+        assert_eq!(activity.phase(None), listening);
+        assert_eq!(activity.phase(Some(Issue::NoWords)), listening);
         activity.recording = false;
         assert_eq!(activity.phase(None), Phase::Working);
         activity.transcribing = 0;
@@ -230,6 +245,10 @@ mod tests {
         assert_eq!(
             serde_json::to_value(phase).unwrap(),
             serde_json::json!({ "phase": "problem", "issue": "noWords" })
+        );
+        assert_eq!(
+            serde_json::to_value(Phase::Listening { hands_free: true }).unwrap(),
+            serde_json::json!({ "phase": "listening", "handsFree": true })
         );
     }
 }

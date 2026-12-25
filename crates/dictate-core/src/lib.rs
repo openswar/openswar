@@ -14,8 +14,9 @@ use whisper_rs::{
 
 /// Whisper wants 16 kHz mono f32.
 pub const SAMPLE_RATE: u32 = 16_000;
-/// Hard cap so a stuck key cannot fill memory: 10 minutes of audio.
-const MAX_SAMPLES: usize = SAMPLE_RATE as usize * 600;
+/// Longest recording kept, so that a stuck key cannot fill memory.
+pub const MAX_SECONDS: u32 = 600;
+const MAX_SAMPLES: usize = SAMPLE_RATE as usize * MAX_SECONDS as usize;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

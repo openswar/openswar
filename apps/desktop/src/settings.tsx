@@ -15,6 +15,7 @@ import { type ReactNode, useEffect, useId, useState } from "react";
 import { useTranslations } from "use-intl";
 import {
   type AppSettings,
+  dictationKey,
   getSettings,
   listMicrophones,
   setupStatus,
@@ -97,7 +98,7 @@ export function SettingsWindow() {
     };
     refresh();
     setupStatus().then(
-      (s) => setShortcut(!s || s.needsPermissions ? "Fn" : "Ctrl+Shift+Space"),
+      (s) => setShortcut(dictationKey(s)),
       () => setFailed(true),
     );
     window.addEventListener("focus", refresh);

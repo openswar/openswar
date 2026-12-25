@@ -7,6 +7,7 @@ mod bar;
 mod dictation;
 #[cfg(target_os = "macos")]
 mod fn_key;
+mod gesture;
 #[cfg(target_os = "macos")]
 mod macos;
 mod model;
