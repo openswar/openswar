@@ -140,6 +140,8 @@ jobs:
       # The dictation engine and the desktop app must build on the platforms we ship.
       - run: cargo test -p swar-dictate-core -p swar-desktop
       - run: cargo build -p swar-desktop
+      # First-run setup, for real: download the speech model and check it.
+      - run: cargo test -p swar-desktop -- --ignored downloads_the_real_model
 
   # The installer people download, tried out on a clean Windows machine.
   windows-installer:
@@ -183,8 +185,9 @@ jobs:
       - name: Transcribe a spoken sentence with the Windows model
         shell: pwsh
         run: |
-          $rev = Select-String -Path apps/desktop/src-tauri/src/model.rs -Pattern "[0-9a-f]{40}" | ForEach-Object { $_.Matches[0].Value } | Select-Object -First 1
-          curl.exe -sSfL -o model.bin "https://huggingface.co/ggerganov/whisper.cpp/resolve/$rev/ggml-small-q5_1.bin"
+          $rev = Select-String -Path apps/desktop/src-tauri/src/model.rs -Pattern "\b[0-9a-f]{40}\b" | ForEach-Object { $_.Matches[0].Value } | Select-Object -First 1
+          curl.exe -sSfL --retry 3 -o model.bin "https://huggingface.co/ggerganov/whisper.cpp/resolve/$rev/ggml-small-q5_1.bin"
+          if ($LASTEXITCODE) { throw "model download failed" }
           Add-Type -AssemblyName System.Speech
           $voice = New-Object System.Speech.Synthesis.SpeechSynthesizer
           $format = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo 16000, Sixteen, Mono
