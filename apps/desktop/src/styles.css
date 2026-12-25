@@ -10,3 +10,9 @@ body,
 #root {
   height: 100%;
 }
+
+html.see-through,
+html.see-through body {
+  background: transparent;
+  overflow: hidden;
+}

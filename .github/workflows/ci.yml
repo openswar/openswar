@@ -141,6 +141,67 @@ jobs:
       - run: cargo test -p swar-dictate-core -p swar-desktop
       - run: cargo build -p swar-desktop
 
+  # The installer people download, tried out on a clean Windows machine.
+  windows-installer:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      # Runs on any PC with AVX2, not only on the build machine's processor.
+      GGML_NATIVE: "OFF"
+      # No separate Visual C++ runtime to install.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with: { node-version-file: .nvmrc, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm tauri build --bundles nsis
+        working-directory: apps/desktop
+      - name: Install it, start it, and check that it keeps running
+        shell: pwsh
+        run: |
+          $setup = Get-Item target/release/bundle/nsis/*-setup.exe
+          Start-Process $setup -ArgumentList /S -Wait
+          $exe = Join-Path $env:LOCALAPPDATA "OpenSwar/swar-desktop.exe"
+          $app = Start-Process $exe -PassThru
+          Start-Sleep 15
+          if ($app.HasExited) { throw "the app stopped with code $($app.ExitCode)" }
+          Stop-Process $app
+      - name: The app needs no Visual C++ runtime
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -property installationPath
+          $dumpbin = Get-Item "$vs/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe" | Select-Object -Last 1
+          $imports = & $dumpbin /dependents target/release/swar-desktop.exe
+          $imports
+          if ($imports -match "vcruntime|msvcp|vcomp") { throw "needs the Visual C++ runtime" }
+      - name: Transcribe a spoken sentence with the Windows model
+        shell: pwsh
+        run: |
+          $rev = Select-String -Path apps/desktop/src-tauri/src/model.rs -Pattern "[0-9a-f]{40}" | ForEach-Object { $_.Matches[0].Value } | Select-Object -First 1
+          curl.exe -sSfL -o model.bin "https://huggingface.co/ggerganov/whisper.cpp/resolve/$rev/ggml-small-q5_1.bin"
+          Add-Type -AssemblyName System.Speech
+          $voice = New-Object System.Speech.Synthesis.SpeechSynthesizer
+          $format = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo 16000, Sixteen, Mono
+          $voice.SetOutputToWaveFile("$PWD/speech.wav", $format)
+          $voice.Speak("Please move the meeting to Thursday and send me the notes.")
+          $voice.Dispose()
+          python -c "import array, wave; w = wave.open('speech.wav'); s = array.array('h', w.readframes(w.getnframes())); array.array('f', (x / 32768 for x in s)).tofile(open('speech.f32', 'wb'))"
+          cargo build --release -p swar-dictate-core --example transcribe_raw
+          $time = Measure-Command { $script:text = & target/release/examples/transcribe_raw.exe model.bin speech.f32 }
+          "$text ($($time.TotalSeconds) s including loading)"
+          if ($text -notmatch "meeting to Thursday") { throw "wrong transcript" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openswar-windows-installer
+          path: target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+
   compose:
     needs: changes
     if: needs.changes.outputs.images == 'true'

@@ -18,9 +18,11 @@ tauri-build = { version = "2.8", features = [] }
 [dependencies]
 arboard = "3.7.0"
 serde = { workspace = true, features = ["derive"] }
+serde_json = "1"
 sha2 = "0.11.3"
 swar-dictate-core = { path = "../../../crates/dictate-core" }
-tauri = { version = "2.13", features = ["tray-icon"] }
+# macos-private-api: the only way to get a transparent webview, for the dictation bar.
+tauri = { version = "2.13", features = ["macos-private-api", "tray-icon"] }
 tauri-plugin-autostart = "2.7.0"
 tauri-plugin-global-shortcut = "2.4.1"
 tauri-plugin-single-instance = "2.5"

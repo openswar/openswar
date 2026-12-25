@@ -15,7 +15,10 @@ fn main() {
         .iter()
         .map(|b| f32::from_le_bytes(*b))
         .collect();
-    let mut d = Dictator::load(&model).expect("load model");
-    d.language = args.next();
-    println!("{}", d.transcribe(&samples).expect("transcribe"));
+    let d = Dictator::load(&model).expect("load model");
+    let language = args.next();
+    let result = d
+        .transcribe(&samples, language.as_deref())
+        .expect("transcribe");
+    println!("[{}] {}", result.language.unwrap_or("?"), result.text);
 }

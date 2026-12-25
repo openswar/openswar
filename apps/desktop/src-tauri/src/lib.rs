@@ -3,17 +3,19 @@
 //! Closing a window hides it; the app keeps running in the tray (dictation is
 //! always-on). Quit from the tray menu.
 
+mod bar;
 mod dictation;
 #[cfg(target_os = "macos")]
 mod fn_key;
 #[cfg(target_os = "macos")]
 mod macos;
 mod model;
+mod settings;
 mod setup;
 
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
 const MAIN: &str = "main";
@@ -75,16 +77,35 @@ fn open_in_browser(url: &str) -> std::io::Result<()> {
     cmd.arg(url).spawn().map(|_| ())
 }
 
+/// The tray's "Start at Login" item, kept in step with the Settings window.
+struct LoginItem(CheckMenuItem<Wry>);
+
+fn starts_at_login(app: &AppHandle) -> bool {
+    app.autolaunch().is_enabled().unwrap_or(false)
+}
+
+fn set_start_at_login(app: &AppHandle, on: bool) {
+    let auto = app.autolaunch();
+    // Turning it off twice is an error, so only act on a change.
+    if on != starts_at_login(app)
+        && let Err(e) = if on { auto.enable() } else { auto.disable() }
+    {
+        eprintln!("start at login: {e}");
+    }
+    if let Some(item) = app.try_state::<LoginItem>() {
+        let _ = item.0.set_checked(starts_at_login(app));
+    }
+}
+
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Open OpenSwar", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "Settings…", true, Some("CmdOrCtrl+,"))?;
-    let autostart = app.autolaunch().is_enabled().unwrap_or(false);
     let login = CheckMenuItem::with_id(
         app,
         "login",
         "Start at Login",
         true,
-        autostart,
+        starts_at_login(app),
         None::<&str>,
     )?;
     let quit = MenuItem::with_id(app, "quit", "Quit OpenSwar", true, Some("CmdOrCtrl+Q"))?;
@@ -103,23 +124,12 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .tooltip("OpenSwar")
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .on_menu_event(move |app, event| match event.id.as_ref() {
+        .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => show_main(app),
             "settings" => {
                 let _ = show_settings(app);
             }
-            "login" => {
-                let auto = app.autolaunch();
-                let result = if auto.is_enabled().unwrap_or(false) {
-                    auto.disable()
-                } else {
-                    auto.enable()
-                };
-                if let Err(e) = result {
-                    eprintln!("start at login: {e}");
-                }
-                let _ = login.set_checked(auto.is_enabled().unwrap_or(false));
-            }
+            "login" => set_start_at_login(app, !starts_at_login(app)),
             "quit" => app.exit(0),
             _ => {}
         })
@@ -137,6 +147,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         tray = tray.icon(icon.clone());
     }
     tray.build(app)?;
+    app.manage(LoginItem(login));
     Ok(())
 }
 
@@ -154,13 +165,20 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             open_settings,
             open_create,
+            settings::get_settings,
+            settings::update_settings,
+            settings::microphones,
             setup::setup_status,
             setup::setup_fix,
             setup::download_model,
             setup::restart_app
         ])
         .setup(|app| {
+            settings::load(app.handle());
             build_tray(app.handle())?;
+            if let Err(e) = bar::create(app.handle()) {
+                eprintln!("dictation bar unavailable: {e}");
+            }
             if let Err(e) = dictation::setup(app.handle()) {
                 eprintln!("dictation hotkey unavailable: {e}");
             }

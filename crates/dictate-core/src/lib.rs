@@ -3,6 +3,7 @@
 //! (whisper.cpp) and format the result. No server and no network.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -26,18 +27,42 @@ pub enum Error {
     Transcribe(String),
 }
 
+/// Names of the connected microphones, for [`Recording::start`].
+pub fn microphones() -> Vec<String> {
+    let Ok(devices) = cpal::default_host().input_devices() else {
+        return Vec::new();
+    };
+    devices.filter_map(|d| device_name(&d)).collect()
+}
+
+fn device_name(device: &cpal::Device) -> Option<String> {
+    Some(device.description().ok()?.name().to_owned())
+}
+
+/// The named microphone, or the system default if it is not connected.
+fn find_device(name: Option<&str>) -> Option<cpal::Device> {
+    let host = cpal::default_host();
+    name.and_then(|name| {
+        host.input_devices()
+            .ok()?
+            .find(|d| device_name(d).as_deref() == Some(name))
+    })
+    .or_else(|| host.default_input_device())
+}
+
 /// A running microphone capture. Drop or call [`Recording::finish`] to stop.
 pub struct Recording {
     stream: cpal::Stream,
     channels: Arc<Mutex<Vec<Channel>>>,
+    /// Loudest sample since [`Recording::level`] was last called, as `f32` bits.
+    level: Arc<AtomicU32>,
 }
 
 impl Recording {
-    /// Starts capturing from the default input device.
-    pub fn start() -> Result<Self, Error> {
-        let device = cpal::default_host()
-            .default_input_device()
-            .ok_or(Error::NoMicrophone)?;
+    /// Starts capturing from the named microphone. Uses the system default for `None`, or if
+    /// that microphone is not connected.
+    pub fn start(microphone: Option<&str>) -> Result<Self, Error> {
+        let device = find_device(microphone).ok_or(Error::NoMicrophone)?;
         let config = device
             .default_input_config()
             .map_err(|e| Error::Audio(e.to_string()))?;
@@ -45,18 +70,20 @@ impl Recording {
         let step = f64::from(config.sample_rate()) / f64::from(SAMPLE_RATE);
         let channels = Arc::new(Mutex::new(vec![Channel::new(step); count]));
         let sink = Arc::clone(&channels);
+        let level = Arc::new(AtomicU32::new(0));
+        let meter = Arc::clone(&level);
         let on_error = |e| tracing::warn!("microphone stream error: {e}");
 
         let stream = match config.sample_format() {
             cpal::SampleFormat::F32 => device.build_input_stream(
                 config.config(),
-                move |data: &[f32], _| push(&sink, data, |s| s),
+                move |data: &[f32], _| push(&sink, &meter, data, |s| s),
                 on_error,
                 None,
             ),
             cpal::SampleFormat::I16 => device.build_input_stream(
                 config.config(),
-                move |data: &[i16], _| push(&sink, data, |s| f32::from(s) / 32768.0),
+                move |data: &[i16], _| push(&sink, &meter, data, |s| f32::from(s) / 32768.0),
                 on_error,
                 None,
             ),
@@ -64,7 +91,16 @@ impl Recording {
         }
         .map_err(|e| Error::Audio(e.to_string()))?;
         stream.play().map_err(|e| Error::Audio(e.to_string()))?;
-        Ok(Self { stream, channels })
+        Ok(Self {
+            stream,
+            channels,
+            level,
+        })
+    }
+
+    /// Largest absolute sample since the last call, for a level meter.
+    pub fn level(&self) -> f32 {
+        f32::from_bits(self.level.swap(0, Ordering::Relaxed))
     }
 
     /// Stops capturing and returns 16 kHz mono samples at the level the device delivered:
@@ -87,7 +123,15 @@ fn loudest(channels: Vec<Channel>) -> Vec<f32> {
         .unwrap_or_default()
 }
 
-fn push<T: Copy>(sink: &Mutex<Vec<Channel>>, data: &[T], to_f32: impl Fn(T) -> f32) {
+fn push<T: Copy>(
+    sink: &Mutex<Vec<Channel>>,
+    meter: &AtomicU32,
+    data: &[T],
+    to_f32: impl Fn(T) -> f32,
+) {
+    let loudest = data.iter().fold(0.0f32, |max, &s| max.max(to_f32(s).abs()));
+    // The bits of non-negative floats sort like the floats themselves.
+    meter.fetch_max(loudest.to_bits(), Ordering::Relaxed);
     let mut channels = sink.lock().unwrap_or_else(|p| p.into_inner());
     for frame in data.chunks(channels.len().max(1)) {
         for (channel, &sample) in channels.iter_mut().zip(frame) {
@@ -154,12 +198,18 @@ fn normalize(samples: &[f32]) -> Vec<f32> {
     samples.iter().map(|s| s * gain).collect()
 }
 
+#[derive(Debug, Default)]
+pub struct Transcript {
+    /// Empty if no words were heard.
+    pub text: String,
+    /// ISO code of the language Whisper used, if the model ran.
+    pub language: Option<&'static str>,
+}
+
 /// A loaded Whisper model plus the text formatter.
 pub struct Dictator {
     ctx: WhisperContext,
     formatter: Formatter,
-    /// ISO language code, or `None` to auto-detect.
-    pub language: Option<String>,
 }
 
 impl Dictator {
@@ -171,25 +221,22 @@ impl Dictator {
             .map_err(|e| Error::Model(e.to_string()))?;
         let formatter =
             Formatter::new(Config::default()).map_err(|e| Error::Model(e.to_string()))?;
-        Ok(Self {
-            ctx,
-            formatter,
-            language: None,
-        })
+        Ok(Self { ctx, formatter })
     }
 
     /// Transcribes 16 kHz mono samples and applies the deterministic formatter.
-    pub fn transcribe(&self, samples: &[f32]) -> Result<String, Error> {
+    /// `language` is an ISO code, or `None` to detect it.
+    pub fn transcribe(&self, samples: &[f32], language: Option<&str>) -> Result<Transcript, Error> {
         // Given digital silence, Whisper answers "Thank you."
         if samples.len() < SAMPLE_RATE as usize / 4 || peak(samples) < 1e-5 {
-            return Ok(String::new());
+            return Ok(Transcript::default());
         }
         let mut state = self
             .ctx
             .create_state()
             .map_err(|e| Error::Transcribe(e.to_string()))?;
         let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
-        params.set_language(self.language.as_deref());
+        params.set_language(language);
         params.set_translate(false);
         params.set_print_progress(false);
         params.set_print_realtime(false);
@@ -199,6 +246,7 @@ impl Dictator {
         state
             .full(params, &normalize(samples))
             .map_err(|e| Error::Transcribe(e.to_string()))?;
+        let language = whisper_rs::get_lang_str(state.full_lang_id_from_state());
         let mut raw = String::new();
         for segment in state.as_iter() {
             // Whisper invents text for background noise but reports that it heard no speech.
@@ -209,9 +257,12 @@ impl Dictator {
         }
         // Background noise can come back as lone punctuation.
         if !raw.chars().any(char::is_alphanumeric) {
-            return Ok(String::new());
+            raw.clear();
         }
-        Ok(self.formatter.format(raw.trim()))
+        Ok(Transcript {
+            text: self.formatter.format(raw.trim()),
+            language,
+        })
     }
 }
 
@@ -245,7 +296,9 @@ mod tests {
     #[test]
     fn uses_the_loudest_channel() {
         let sink = Mutex::new(vec![Channel::new(1.0); 3]);
-        push(&sink, &[0.0f32, 0.1, 0.5, 0.0, 0.1, -0.5], |s| s);
+        let meter = AtomicU32::new(0);
+        push(&sink, &meter, &[0.0f32, 0.1, 0.5, 0.0, 0.1, -0.5], |s| s);
+        assert_eq!(f32::from_bits(meter.into_inner()), 0.5);
         assert_eq!(loudest(sink.into_inner().unwrap()), [0.5, -0.5]);
     }
 

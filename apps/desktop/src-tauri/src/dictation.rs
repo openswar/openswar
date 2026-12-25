@@ -5,7 +5,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -14,7 +14,12 @@ use swar_dictate_core::{Dictator, Recording, SAMPLE_RATE, peak};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
+use crate::bar;
 use crate::model::{self, ModelState};
+use crate::settings;
+
+/// How often the bar shows a new microphone level.
+const METER_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Hold this to dictate.
 pub const HOTKEY: &str = "CmdOrCtrl+Shift+Space";
@@ -22,9 +27,14 @@ pub const HOTKEY: &str = "CmdOrCtrl+Shift+Space";
 /// A short system sound so you know the microphone is live and when text is on its way.
 fn chirp(_name: &str) {
     #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("afplay")
-        .arg(format!("/System/Library/Sounds/{_name}.aiff"))
-        .spawn();
+    if settings::current().sounds
+        && let Ok(mut player) = std::process::Command::new("afplay")
+            .arg(format!("/System/Library/Sounds/{_name}.aiff"))
+            .spawn()
+    {
+        // Collect the exit status, or every sound leaves a zombie process behind.
+        std::thread::spawn(move || player.wait());
+    }
 }
 
 /// For the recorder thread.
@@ -104,12 +114,13 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let (keys, key_events) = mpsc::channel::<Command>();
     let (jobs, job_queue) = mpsc::channel::<Job>();
     let recordings = jobs.clone();
+    let (recorder_app, transcriber_app) = (app.clone(), app.clone());
     std::thread::Builder::new()
         .name("recorder".into())
-        .spawn(move || record(&key_events, &recordings))?;
+        .spawn(move || record(&recorder_app, &key_events, &recordings))?;
     std::thread::Builder::new()
         .name("transcriber".into())
-        .spawn(move || transcribe(&job_queue))?;
+        .spawn(move || transcribe(&transcriber_app, &job_queue))?;
     let path = model::path(app);
     if path.exists() {
         jobs.send(Job::Load(path))?;
@@ -176,34 +187,59 @@ fn watch_fn_key(tx: &Sender<Command>) {
 
 /// Owns the microphone. Separate from transcription so that the next dictation can start
 /// while the last one is still being worked on.
-fn record(keys: &Receiver<Command>, jobs: &Sender<Job>) {
+fn record(app: &AppHandle, keys: &Receiver<Command>, jobs: &Sender<Job>) {
+    let mut meter = bar::Meter::default();
     let mut recording: Option<Recording> = None;
-    while let Ok(command) = keys.recv() {
-        match command {
-            Command::Start if recording.is_some() => {}
-            Command::Start => match Recording::start() {
-                Ok(r) => {
-                    chirp("Tink");
-                    recording = Some(r);
+    loop {
+        let command = match &recording {
+            // Keep the bar moving while we listen.
+            Some(active) => match keys.recv_timeout(METER_INTERVAL) {
+                Err(RecvTimeoutError::Timeout) => {
+                    bar::level(app, meter.read(active.level()));
+                    continue;
                 }
-                Err(e) => {
-                    log(&format!("microphone: {e}"));
-                    set_issue(Some(Issue::Microphone));
-                }
+                other => other.ok(),
             },
-            Command::Stop => {
-                if let Some(rec) = recording.take() {
-                    let samples = rec.finish();
-                    chirp("Pop");
-                    let _ = jobs.send(Job::Type(samples));
+            None => keys.recv().ok(),
+        };
+        match command {
+            None => return,
+            Some(Command::Start) if recording.is_some() => {}
+            Some(Command::Start) => {
+                match Recording::start(settings::current().microphone.as_deref()) {
+                    Ok(r) => {
+                        chirp("Tink");
+                        bar::listening(app);
+                        recording = Some(r);
+                    }
+                    Err(e) => {
+                        log(&format!("microphone: {e}"));
+                        set_issue(Some(Issue::Microphone));
+                        bar::problem(app, Issue::Microphone);
+                    }
                 }
+            }
+            Some(Command::Stop) => {
+                let Some(rec) = recording.take() else {
+                    continue;
+                };
+                let samples = rec.finish();
+                chirp("Pop");
+                // A quick tap of the key, for example to press Fn with an arrow.
+                if samples.len() < SAMPLE_RATE as usize / 4 {
+                    set_issue(Some(Issue::NoWords));
+                    bar::cancelled(app);
+                    continue;
+                }
+                bar::working(app);
+                let _ = jobs.send(Job::Type(samples));
             }
         }
     }
 }
 
 /// Owns the speech model. Handles recordings in the order they were made.
-fn transcribe(jobs: &Receiver<Job>) {
+fn transcribe(app: &AppHandle, jobs: &Receiver<Job>) {
     let mut dictator: Option<Dictator> = None;
     while let Ok(job) = jobs.recv() {
         match job {
@@ -212,10 +248,11 @@ fn transcribe(jobs: &Receiver<Job>) {
                 match Dictator::load(&path) {
                     Ok(d) => {
                         // The first run prepares the GPU and is slow; do it before the user waits.
-                        let _ = d.transcribe(&warm_up_noise());
+                        let _ = d.transcribe(&warm_up_noise(), None);
                         dictator = Some(d);
                         model::set_state(ModelState::Ready);
                         log("model ready");
+                        bar::refresh(app);
                     }
                     Err(e) => {
                         log(&format!("cannot load {}: {e}", path.display()));
@@ -227,16 +264,22 @@ fn transcribe(jobs: &Receiver<Job>) {
             }
             Job::Type(samples) => {
                 let started = std::time::Instant::now();
-                let issue = finish(dictator.as_ref(), &samples).err();
-                // Levels only, never words: enough to tell a muted microphone from a bug.
+                let result = finish(dictator.as_ref(), &samples);
+                let issue = result.err();
+                // Levels and language only, never words: enough to tell a muted microphone
+                // from a bug.
                 log(&format!(
                     "recorded {:.1}s, peak {:.5}: {} after {:.1}s",
                     samples.len() as f32 / SAMPLE_RATE as f32,
                     peak(&samples),
-                    issue.map_or("typed".into(), |i| format!("{i:?}")),
+                    match result {
+                        Ok(language) => format!("typed ({})", language.unwrap_or("?")),
+                        Err(issue) => format!("{issue:?}"),
+                    },
                     started.elapsed().as_secs_f32(),
                 ));
                 set_issue(issue);
+                bar::finished(app, issue);
             }
             Job::Quit(done) => {
                 drop(dictator);
@@ -258,27 +301,27 @@ fn warm_up_noise() -> Vec<f32> {
         .collect()
 }
 
-/// Transcribes and pastes one recording.
-fn finish(dictator: Option<&Dictator>, samples: &[f32]) -> Result<(), Issue> {
+/// Transcribes and pastes one recording. Returns the language that was spoken.
+fn finish(dictator: Option<&Dictator>, samples: &[f32]) -> Result<Option<&'static str>, Issue> {
     let dictator = dictator.ok_or(Issue::Model)?;
-    // A quick tap of the key, for example to press Fn with an arrow.
-    if samples.len() < SAMPLE_RATE as usize / 4 {
-        return Err(Issue::NoWords);
-    }
     if peak(samples) == 0.0 {
         return Err(Issue::Silent);
     }
-    let text = dictator.transcribe(samples).map_err(|e| {
-        log(&format!("transcribe: {e}"));
-        Issue::Failed
-    })?;
-    if text.is_empty() {
+    let language = settings::current().language;
+    let transcript = dictator
+        .transcribe(samples, language.as_deref())
+        .map_err(|e| {
+            log(&format!("transcribe: {e}"));
+            Issue::Failed
+        })?;
+    if transcript.text.is_empty() {
         return Err(Issue::NoWords);
     }
-    paste(&text).map_err(|e| {
+    paste(&transcript.text).map_err(|e| {
         log(&format!("paste: {e}"));
         Issue::Paste
-    })
+    })?;
+    Ok(transcript.language)
 }
 
 /// Frees the speech model before the process exits. whisper.cpp aborts in its exit handlers

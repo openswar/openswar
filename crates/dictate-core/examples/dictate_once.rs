@@ -9,12 +9,15 @@ fn main() {
     let mut args = env::args().skip(1);
     let model = PathBuf::from(args.next().expect("model path"));
     let secs: u64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(5);
-    let mut dictator = Dictator::load(&model).expect("load model");
-    dictator.language = args.next();
+    let dictator = Dictator::load(&model).expect("load model");
+    let language = args.next();
     eprintln!("Speak now ({secs}s)...");
-    let rec = Recording::start().expect("microphone");
+    let rec = Recording::start(None).expect("microphone");
     thread::sleep(Duration::from_secs(secs));
     let samples = rec.finish();
     eprintln!("Captured {} samples, transcribing...", samples.len());
-    println!("{}", dictator.transcribe(&samples).expect("transcribe"));
+    let result = dictator
+        .transcribe(&samples, language.as_deref())
+        .expect("transcribe");
+    println!("[{}] {}", result.language.unwrap_or("?"), result.text);
 }

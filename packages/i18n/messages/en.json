@@ -318,36 +318,27 @@
   },
   "desktopSettings": {
     "title": "Settings",
-    "tabs": {
-      "general": "General",
-      "system": "System",
-      "engines": "Engines",
-      "privacy": "Data & privacy"
-    },
-    "general": {
-      "shortcut": "Push-to-talk shortcut",
-      "shortcutHint": "Hold to dictate, release to insert.",
-      "microphone": "Microphone",
-      "systemDefault": "System default",
-      "language": "Dictation language",
-      "autoDetect": "Detect automatically"
-    },
-    "system": {
-      "launchAtLogin": "Launch at login",
-      "showFlowBar": "Show the Flow Bar",
-      "sounds": "Play start and stop sounds"
-    },
-    "engines": {
-      "mode": "Speech recognition",
-      "local": "On this device",
-      "server": "OpenSwar server",
-      "serverUrl": "Server URL"
-    },
-    "privacy": {
-      "history": "Keep dictation history",
-      "historyHint": "Stored only on this device.",
-      "improve": "Share anonymous usage statistics"
-    }
+    "shortcut": "Push-to-talk shortcut",
+    "shortcutHint": "Hold to dictate, release to insert.",
+    "language": "Dictation language",
+    "languageHint": "Choose one if the wrong language is detected.",
+    "autoDetect": "Detect automatically",
+    "microphone": "Microphone",
+    "systemDefault": "System default",
+    "showBar": "Show the dictation bar",
+    "sounds": "Play start and stop sounds",
+    "startAtLogin": "Start at login",
+    "failed": "Settings could not be loaded or saved. Try again."
+  },
+  "dictationBar": {
+    "listening": "Listening",
+    "working": "Writing your words",
+    "microphone": "Microphone could not be opened",
+    "silent": "No sound from the microphone",
+    "noWords": "No words heard. Try again",
+    "paste": "Could not paste. Text is on the clipboard",
+    "model": "Still getting ready. Try again soon",
+    "failed": "Something went wrong. Try again"
   },
   "ttsPlayground": {
     "textLabel": "Text",
